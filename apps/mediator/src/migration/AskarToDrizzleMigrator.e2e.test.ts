@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -27,8 +28,11 @@ import { didcommBundle } from '@credo-ts/drizzle-storage/didcomm'
 import { agentDependencies } from '@credo-ts/node'
 import { createClient } from '@libsql/client'
 import { askar } from '@openwallet-foundation/askar-nodejs'
-import { drizzle } from 'drizzle-orm/libsql'
-import { migrate } from 'drizzle-orm/libsql/migrator'
+import { drizzle as drizzleSqlite } from 'drizzle-orm/libsql'
+import { migrate as migrateSqlite } from 'drizzle-orm/libsql/migrator'
+import { drizzle as drizzlePostgres } from 'drizzle-orm/node-postgres'
+import { migrate as migratePostgres } from 'drizzle-orm/node-postgres/migrator'
+import { Client, Pool } from 'pg'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mediatorBundle } from '../drizzle/bundle.js'
 import { MessageRecord } from '../storage/MessageRecord.js'
@@ -86,17 +90,51 @@ const drizzleStorageRoot = path.join(
   '..',
   'migrations'
 )
-const mediatorMigrations = path.join(import.meta.dirname, '..', '..', 'migrations', 'sqlite')
+const mediatorMigrations = path.join(import.meta.dirname, '..', '..', 'migrations')
 
-describe('AskarToDrizzleMigrator', () => {
+// The Postgres runs need Postgres on localhost:5432 (user and password 'postgres'), as in docker-compose.yml and the
+// quality workflow. Each test gets databases of its own, dropped afterwards.
+const postgres = { host: 'localhost', port: 5432, user: 'postgres', password: 'postgres' }
+
+async function onPostgres(statement: string) {
+  const admin = new Client(postgres)
+  await admin.connect()
+  try {
+    await admin.query(statement)
+  } finally {
+    await admin.end()
+  }
+}
+
+/**
+ * Where the old store and the target live. 'sqlite' keeps both in files; 'postgres' is how QA, Stage and production
+ * run: the Askar store and the Drizzle database on Postgres.
+ */
+type Dialect = 'sqlite' | 'postgres'
+
+function migrationFolders(dialect: Dialect) {
+  return [
+    ['core', path.join(drizzleStorageRoot, 'core', dialect)],
+    ['didcomm', path.join(drizzleStorageRoot, 'didcomm', dialect)],
+    ['mediator', path.join(mediatorMigrations, dialect)],
+  ]
+}
+
+describe.each<Dialect>(['sqlite', 'postgres'])('AskarToDrizzleMigrator (%s)', (dialect) => {
   let directory: string
   let askarAgent: Agent
   let drizzleAgent: Agent
   let queue: FakeQueue
   let fixture: Awaited<ReturnType<typeof seedAskarStore>>
+  let databases: string[]
+  let pool: Pool | undefined
 
   beforeEach(async () => {
     directory = mkdtempSync(path.join(tmpdir(), 'askar-drizzle-migration-'))
+    const suffix = randomUUID().replace(/-/g, '')
+    const sourceName = `migration_source_${suffix}`
+    const targetName = `migration_target_${suffix}`
+    databases = dialect === 'postgres' ? [sourceName, targetName] : []
 
     askarAgent = new Agent({
       dependencies: agentDependencies,
@@ -105,10 +143,22 @@ describe('AskarToDrizzleMigrator', () => {
         askar: new AskarModule({
           askar,
           store: {
-            id: 'mediator',
+            id: dialect === 'postgres' ? sourceName : 'mediator',
             key: askar.storeGenerateRawKey({}),
             keyDerivationMethod: 'raw',
-            database: { type: 'sqlite', config: { inMemory: true } },
+            database:
+              dialect === 'postgres'
+                ? {
+                    type: 'postgres',
+                    config: { host: `${postgres.host}:${postgres.port}` },
+                    credentials: {
+                      account: postgres.user,
+                      password: postgres.password,
+                      adminAccount: postgres.user,
+                      adminPassword: postgres.password,
+                    },
+                  }
+                : { type: 'sqlite', config: { inMemory: true } },
           },
           enableStorage: true,
           enableKms: true,
@@ -117,15 +167,29 @@ describe('AskarToDrizzleMigrator', () => {
     })
     await askarAgent.initialize()
 
-    const client = createClient({ url: `file:${path.join(directory, 'target.db')}` })
-    await client.execute('PRAGMA foreign_keys = ON')
-    const database = drizzle(client)
-    for (const [name, folder] of [
-      ['core', path.join(drizzleStorageRoot, 'core', 'sqlite')],
-      ['didcomm', path.join(drizzleStorageRoot, 'didcomm', 'sqlite')],
-      ['mediator', mediatorMigrations],
-    ]) {
-      await migrate(database, { migrationsFolder: folder, migrationsTable: `__drizzle_migrations_${name}` })
+    let database: ReturnType<typeof drizzleSqlite> | ReturnType<typeof drizzlePostgres>
+    if (dialect === 'postgres') {
+      await onPostgres(`CREATE DATABASE ${targetName}`)
+      pool = new Pool({ ...postgres, database: targetName })
+      const postgresDatabase = drizzlePostgres(pool)
+      for (const [name, folder] of migrationFolders(dialect)) {
+        await migratePostgres(postgresDatabase, {
+          migrationsFolder: folder,
+          migrationsTable: `__drizzle_migrations_${name}`,
+        })
+      }
+      database = postgresDatabase
+    } else {
+      const client = createClient({ url: `file:${path.join(directory, 'target.db')}` })
+      await client.execute('PRAGMA foreign_keys = ON')
+      const sqliteDatabase = drizzleSqlite(client)
+      for (const [name, folder] of migrationFolders(dialect)) {
+        await migrateSqlite(sqliteDatabase, {
+          migrationsFolder: folder,
+          migrationsTable: `__drizzle_migrations_${name}`,
+        })
+      }
+      database = sqliteDatabase
     }
 
     const drizzleModule = new DrizzleStorageModule({ database, bundles: [didcommBundle, mediatorBundle] })
@@ -144,6 +208,9 @@ describe('AskarToDrizzleMigrator', () => {
   afterEach(async () => {
     await drizzleAgent.shutdown()
     await askarAgent.shutdown()
+    await pool?.end()
+    pool = undefined
+    for (const name of databases) await onPostgres(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
     rmSync(directory, { recursive: true, force: true })
   })
 
