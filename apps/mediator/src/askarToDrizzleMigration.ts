@@ -6,6 +6,7 @@ import { loadStorage } from './config/storageLoader.js'
 import { config, logger } from './config.js'
 import { AskarToDrizzleMigrator, MigrationFailedError } from './migration/AskarToDrizzleMigrator.js'
 import { AskarRecordSource } from './migration/askarSource.js'
+import { parseConcurrency } from './migration/concurrency.js'
 import { DrizzleTarget } from './migration/drizzleTarget.js'
 import { MigrationExclusions } from './migration/exclusions.js'
 import { QueueTransportMessageQueue } from './migration/messageQueue.js'
@@ -27,6 +28,8 @@ type Mode = 'check' | 'migrate' | 'verify'
  *   MIGRATION__CONCURRENCY         writes and lookups in flight at once (default 8)
  */
 export async function runAskarToDrizzleMigration(mode: Mode) {
+  const concurrency = parseConcurrency(process.env.MIGRATION__CONCURRENCY)
+
   const { askar: askarModule } = await loadAskar({ enableStorage: true })
   if (!askarModule) throw new Error('Askar must be configured (ASKAR__*) to read the old store')
 
@@ -43,7 +46,6 @@ export async function runAskarToDrizzleMigration(mode: Mode) {
     : inlineExclusions
       ? MigrationExclusions.parse(inlineExclusions)
       : MigrationExclusions.none()
-  const concurrency = Number(process.env.MIGRATION__CONCURRENCY ?? 8)
 
   const drizzleAgent = new Agent({
     dependencies: agentDependencies,

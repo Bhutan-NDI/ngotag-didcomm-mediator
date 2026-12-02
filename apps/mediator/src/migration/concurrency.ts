@@ -29,3 +29,16 @@ export async function forEachWithConcurrency<T>(
   await Promise.all(Array.from({ length: concurrency }, lane))
   if (failure) throw failure.error
 }
+
+/**
+ * Reads MIGRATION__CONCURRENCY. Checked before anything is read or written, so a bad value cannot stop a run after it
+ * has claimed the target, or let a check pass that the migration would then fail.
+ */
+export function parseConcurrency(value: string | undefined, fallback = 8): number {
+  if (value === undefined) return fallback
+  const concurrency = Number(value)
+  if (value.trim() === '' || !Number.isInteger(concurrency) || concurrency < 1) {
+    throw new Error(`MIGRATION__CONCURRENCY must be a positive integer, got '${value}'`)
+  }
+  return concurrency
+}

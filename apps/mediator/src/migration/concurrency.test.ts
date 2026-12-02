@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { forEachWithConcurrency } from './concurrency.js'
+import { forEachWithConcurrency, parseConcurrency } from './concurrency.js'
 
 describe('forEachWithConcurrency', () => {
   it('handles every item with no more than the given number in flight', async () => {
@@ -28,5 +28,19 @@ describe('forEachWithConcurrency', () => {
       })
     ).rejects.toThrow('boom')
     expect(started).toEqual([1, 2])
+  })
+})
+
+describe('parseConcurrency', () => {
+  it('uses the default when the value is not set', () => {
+    expect(parseConcurrency(undefined)).toBe(8)
+  })
+
+  it('accepts a positive integer', () => {
+    expect(parseConcurrency('16')).toBe(16)
+  })
+
+  it.each(['', ' ', '0', '-1', '2.5', 'abc'])("refuses '%s'", (value) => {
+    expect(() => parseConcurrency(value)).toThrow('MIGRATION__CONCURRENCY must be a positive integer')
   })
 })
