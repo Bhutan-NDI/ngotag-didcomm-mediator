@@ -184,7 +184,8 @@ If the task fails:
 - **In the verification:** do not start the new mediator. Read the listed differences; reset and start again once
   the cause is fixed.
 
-Do not start the new mediator before the log says `Migration complete and verified`.
+Do not start the new mediator until the log says `Migration complete and verified` and its record cache is empty
+(step 5).
 
 ## Step 4: verify again (optional, reads only)
 
@@ -199,6 +200,20 @@ Repeats the record-by-record comparison and the routing check at any time before
 `0` only when there are no differences.
 
 ## Step 5: start the new mediator
+
+**Start it with an empty record cache.** With `CACHE__TYPE=redis` the mediator keeps the connection, mediation and
+routing records it has read in Redis, with no expiry, and reads them from there before the database. The migration
+writes only to the database. If the Redis at `CACHE__REDIS_URL` has ever been used by a mediator (a test run, a
+rehearsal, or a run against a target you have since reset), delete the cached records while the new mediator is
+stopped:
+
+```sh
+redis-cli -u "$CACHE__REDIS_URL" --scan --pattern 'default:*' | xargs -r -n 100 redis-cli -u "$CACHE__REDIS_URL" del
+redis-cli -u "$CACHE__REDIS_URL" --scan --pattern 'default:*' | wc -l   # must print 0
+```
+
+Only the cache writes `default:*` keys (`default` is the agent's context id). The keys used for delivery between
+instances (`server:*`) are left alone.
 
 Start the new mediator with Drizzle storage and the same message queue settings. Leave the old mediator stopped and
 keep the Askar store. Do not run `migrate-askar-to-drizzle-delete-storage-records` until the new mediator has run
