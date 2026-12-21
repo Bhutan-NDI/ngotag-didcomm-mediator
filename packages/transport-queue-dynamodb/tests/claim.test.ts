@@ -191,6 +191,57 @@ suite('dynamodb pickup v2 claim on take', () => {
     expect(await instanceA.getMessages({ connectionId, limit: 10 })).toEqual([])
   })
 
+  test('a message written already claimed, under the id given, is hidden until its claim is given back', async () => {
+    const connectionId = randomUUID()
+    const receivedAt = new Date()
+    const messageId = instanceA.createMessageId(receivedAt)
+    const claimedUntil = Date.now() + 30_000
+
+    const written = await instanceA.addMessage({
+      connectionId,
+      receivedAt,
+      encryptedMessage,
+      recipientDids: [recipientDid],
+      messageId,
+      claimedUntil,
+    })
+
+    expect(written).toBe(messageId)
+    // Neither the connection path nor the recipient-scoped path returns or counts it while the claim holds.
+    expect(await instanceB.getMessageCount(connectionId)).toBe(0)
+    expect(await instanceB.getMessageCount(connectionId, recipientDid)).toBe(0)
+    expect(await instanceB.getMessages({ connectionId, limit: 10 })).toEqual([])
+    expect(await instanceB.getMessages({ connectionId, recipientDid, limit: 10 })).toEqual([])
+
+    const released = await instanceA.releaseHeldClaims({
+      connectionId,
+      claims: [{ messageId, recipientDids: [recipientDid], claimedUntil }],
+    })
+
+    expect(released).toBe(1)
+    expect(ids(await instanceB.getMessages({ connectionId, recipientDid, limit: 10 }))).toEqual([messageId])
+  })
+
+  test('message ids keep queue order: a pre-assigned id sorts with the ids the queue assigns', async () => {
+    const connectionId = randomUUID()
+    const earlier = await instanceA.addMessage({
+      connectionId,
+      receivedAt: new Date(Date.now() - 2000),
+      encryptedMessage,
+      recipientDids: [recipientDid],
+    })
+    const laterAt = new Date(Date.now() - 1000)
+    const later = await instanceA.addMessage({
+      connectionId,
+      receivedAt: laterAt,
+      encryptedMessage,
+      recipientDids: [recipientDid],
+      messageId: instanceA.createMessageId(laterAt),
+    })
+
+    expect(ids(await instanceB.getMessages({ connectionId, limit: 10 }))).toEqual([earlier, later])
+  })
+
   test('pickup v1 (deleteMessages) still removes the messages it returns', async () => {
     const connectionId = randomUUID()
     const queued = await queueMessages(connectionId, 2)

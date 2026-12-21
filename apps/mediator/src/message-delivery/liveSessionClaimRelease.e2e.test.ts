@@ -17,6 +17,7 @@ import {
   DidCommMediatorPickupStrategy,
   DidCommMessageForwardingStrategy,
   DidCommMessagePickupEventTypes,
+  type DidCommMessagePickupLiveSessionSavedEvent,
   type DidCommMessageReceivedEvent,
   DidCommMimeType,
   DidCommModule,
@@ -30,8 +31,10 @@ import { askar } from '@openwallet-foundation/askar-nodejs'
 import { afterEach, describe, expect, test } from 'vitest'
 import type { WebSocket } from 'ws'
 
+import { MessageRepository } from '../storage/MessageRepository.js'
 import { StorageServiceMessageQueue } from '../storage/StorageMessageQueue.js'
 import { ClaimTrackingQueueTransportRepository } from './ClaimTrackingQueueTransportRepository.js'
+import { livePushToLocalSession } from './livePushToLocalSession.js'
 import { wireLiveSessionClaimRelease } from './liveSessionClaimRelease.js'
 
 // A real mediator and a real live-mode wallet over a real WebSocket, with the queue and claim TTL the mediator
@@ -83,7 +86,7 @@ class LossyTransportModule implements Module {
   }
 }
 
-async function startPair({ releaseClaims }: { releaseClaims: boolean }) {
+async function startPair({ releaseClaims, pushFirst = false }: { releaseClaims: boolean; pushFirst?: boolean }) {
   const { AskarModule } = await import('@credo-ts/askar')
   const askarModule = (id: string) =>
     new AskarModule({
@@ -96,6 +99,7 @@ async function startPair({ releaseClaims }: { releaseClaims: boolean }) {
     new StorageServiceMessageQueue({ claimTtlMs: CLAIM_TTL_MS }),
     CLAIM_TTL_MS
   )
+  if (pushFirst) queue.enableLivePushFirst(livePushToLocalSession)
 
   const mediator = new Agent({
     config: {},
@@ -155,9 +159,14 @@ async function startPair({ releaseClaims }: { releaseClaims: boolean }) {
   await wallet.initialize()
 
   const liveSessions: number[] = []
-  mediator.events.on(DidCommMessagePickupEventTypes.LiveSessionSaved, () => {
-    liveSessions.push(Date.now())
-  })
+  let mediatorConnectionId = ''
+  mediator.events.on<DidCommMessagePickupLiveSessionSavedEvent>(
+    DidCommMessagePickupEventTypes.LiveSessionSaved,
+    (event) => {
+      liveSessions.push(Date.now())
+      mediatorConnectionId = event.payload.session.connectionId
+    }
+  )
 
   const invitation = await mediator.didcomm.oob.createInvitation({ multiUseInvitation: true })
   const { connectionRecord } = await wallet.didcomm.oob.receiveInvitation(invitation.outOfBandInvitation, {
@@ -212,13 +221,57 @@ async function startPair({ releaseClaims }: { releaseClaims: boolean }) {
     await wallet.shutdown()
     await mediator.shutdown()
   }
-  return { forwardToWallet, received, liveSessions, queue, stop }
+  /** Messages still stored for the wallet, claimed or not. */
+  const storedCount = async () =>
+    (await mediator.context.resolve(MessageRepository).findByConnectionId(mediator.context, mediatorConnectionId))
+      .length
+  return { forwardToWallet, received, liveSessions, queue, storedCount, stop }
 }
+
+describe('push-first delivery to a live session', () => {
+  let stop: (() => Promise<void>) | undefined
+  afterEach(async () => {
+    lossyLink.armed = false
+    lossyLink.lost = 0
+    lossyLink.closedAt = 0
+    await stop?.()
+    stop = undefined
+  })
+
+  test('delivers each message live, and its acknowledgement removes it from the queue', async () => {
+    const pair = await startPair({ releaseClaims: true, pushFirst: true })
+    stop = pair.stop
+
+    const sent = [await pair.forwardToWallet(), await pair.forwardToWallet(), await pair.forwardToWallet()]
+    await expect.poll(() => sent.every((ciphertext) => pair.received.has(ciphertext)), { timeout: 5_000 }).toBe(true)
+    await expect.poll(() => pair.storedCount(), { timeout: 5_000 }).toBe(0)
+    expect(pair.queue.trackedClaimCount).toBe(0)
+  }, 30_000)
+
+  test('recovers a push lost in a closing socket on the next live session', async () => {
+    const pair = await startPair({ releaseClaims: true, pushFirst: true })
+    stop = pair.stop
+
+    const first = await pair.forwardToWallet()
+    await expect.poll(() => pair.received.has(first), { timeout: 5_000 }).toBe(true)
+
+    lossyLink.armed = true
+    const lost = await pair.forwardToWallet()
+    await expect.poll(() => lossyLink.lost, { timeout: 5_000 }).toBe(1)
+
+    await expect.poll(() => pair.received.has(lost), { timeout: 5_000 }).toBe(true)
+    expect((pair.received.get(lost) ?? 0) - lossyLink.closedAt).toBeLessThan(CLAIM_TTL_MS / 10)
+    await expect.poll(() => pair.storedCount(), { timeout: 5_000 }).toBe(0)
+    expect(pair.queue.trackedClaimCount).toBe(0)
+  }, 30_000)
+})
 
 describe('a live push lost in a closing socket', () => {
   let stop: (() => Promise<void>) | undefined
   afterEach(async () => {
     lossyLink.armed = false
+    lossyLink.lost = 0
+    lossyLink.closedAt = 0
     await stop?.()
     stop = undefined
   })

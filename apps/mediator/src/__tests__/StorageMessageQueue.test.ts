@@ -1,4 +1,4 @@
-import { type AgentContext, RecordNotFoundError } from '@credo-ts/core'
+import { type AgentContext, EventEmitter, RecordNotFoundError } from '@credo-ts/core'
 import type { DidCommEncryptedMessage } from '@credo-ts/didcomm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MessageClaimLock } from '../storage/MessageClaimLock.js'
@@ -345,6 +345,34 @@ describe('StorageServiceMessageQueue', () => {
     expect(released).toBe(0)
     expect(repository.records.get('message-1')?.claimedUntil).toBe(newer)
     expect(claimLock.held.has('message-1')).toBe(true)
+  })
+
+  it('writes a message already claimed under the id given, hidden from takes until the claim is given back', async () => {
+    const claimLock = new FakeClaimLock()
+    const queue = new StorageServiceMessageQueue({ claimLock })
+    const emitter = { emit: vi.fn() }
+    const context = {
+      ...agentContext,
+      resolve: (token: unknown) => (token === EventEmitter ? emitter : agentContext.resolve(token as never)),
+    } as unknown as AgentContext
+    const messageId = queue.createMessageId(new Date())
+    const claimedUntil = Date.now() + 30_000
+
+    const written = await queue.addMessage(context, {
+      connectionId,
+      recipientDids: [],
+      payload: encryptedMessage(0),
+      messageId,
+      claimedUntil,
+    })
+
+    expect(written).toBe(messageId)
+    expect(repository.records.get(messageId)?.claimedUntil).toBe(claimedUntil)
+    expect(await queue.getAvailableMessageCount(context, { connectionId })).toBe(0)
+    expect(await queue.takeFromQueue(context, { connectionId })).toEqual([])
+
+    expect(await queue.releaseClaims(context, { connectionId, claims: [{ messageId, claimedUntil }] })).toBe(1)
+    expect((await queue.takeFromQueue(context, { connectionId })).map((m) => m.id)).toEqual([messageId])
   })
 
   it('rejects a claim TTL that is not a positive integer', () => {

@@ -2,6 +2,7 @@ import type { Socket } from 'node:net'
 import { AskarModule, AskarStoreDuplicateError } from '@credo-ts/askar'
 import { Agent } from '@credo-ts/core'
 import {
+  DidCommMessageForwardingStrategy,
   DidCommMessageHandlerRegistry,
   DidCommMessageSender,
   DidCommMimeType,
@@ -38,6 +39,7 @@ import {
   wsSessionOpened,
 } from './instrumentation/metrics.js'
 import { ClaimTrackingQueueTransportRepository } from './message-delivery/ClaimTrackingQueueTransportRepository.js'
+import { livePushToLocalSession } from './message-delivery/livePushToLocalSession.js'
 import { wireLiveSessionClaimRelease } from './message-delivery/liveSessionClaimRelease.js'
 import { StorageServiceMessageQueue } from './storage/StorageMessageQueue.js'
 import { registerWebSocketTelemetryContext } from './telemetry/api.js'
@@ -280,6 +282,11 @@ export async function createAgent() {
     // FIXME: somehow reusing the same Redis client makes everything fail
     /* redisClient */
   })
+  // In queue-and-live mode, push a message for a wallet with a live session here while it is written, not after
+  // (see addMessage). Queue-only keeps every message queued; direct delivery does not queue.
+  if (configuredMessageForwardingStrategy === DidCommMessageForwardingStrategy.QueueAndLiveModeDelivery) {
+    claimTrackingQueue.enableLivePushFirst(livePushToLocalSession)
+  }
   const stopClaimRelease = wireLiveSessionClaimRelease({
     agentContext: agent.context,
     events: agent.events,

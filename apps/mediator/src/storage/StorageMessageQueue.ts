@@ -241,23 +241,34 @@ export class StorageServiceMessageQueue implements DidCommQueueTransportReposito
     }
   }
 
-  public async addMessage(agentContext: AgentContext, options: AddMessageOptions) {
-    const { connectionId, payload, telemetry } = options as AddMessageOptions & { telemetry?: TelemetryCarrier }
+  /** The id `addMessage` gives a message; a caller that needs it before the write completes passes it back. */
+  public createMessageId(_receivedAt: Date): string {
+    return utils.uuid()
+  }
+
+  /**
+   * Besides Credo's options, takes `messageId` (from `createMessageId`) and `claimedUntil`, to write the message
+   * already claimed, as if a take had claimed it: for a caller that delivers it itself while it is written.
+   */
+  public async addMessage(
+    agentContext: AgentContext,
+    options: AddMessageOptions & { telemetry?: TelemetryCarrier; messageId?: string; claimedUntil?: number }
+  ) {
+    const { connectionId, payload, telemetry, claimedUntil } = options
 
     agentContext.config.logger.debug('Adding message to pickup queue')
 
     const messageRepository = agentContext.resolve(MessageRepository)
 
-    const id = utils.uuid()
-    await messageRepository.save(
-      agentContext,
-      new MessageRecord({
-        id,
-        connectionId,
-        message: payload,
-        telemetry,
-      })
-    )
+    const id = options.messageId ?? this.createMessageId(options.receivedAt ?? new Date())
+    const record = new MessageRecord({
+      id,
+      connectionId,
+      message: payload,
+      telemetry,
+    })
+    record.claimedUntil = claimedUntil
+    await messageRepository.save(agentContext, record)
 
     this.emitMessageQueuedEvent(agentContext, connectionId)
 
