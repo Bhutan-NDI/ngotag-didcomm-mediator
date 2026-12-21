@@ -180,6 +180,23 @@ function setupPushFirst({ preClaiming = true }: { preClaiming?: boolean } = {}) 
   return { ...base, context, order, write, push, emitted, livePush, findLivePush, add }
 }
 
+describe('ClaimTrackingQueueTransportRepository release window', () => {
+  test('gives back only the claims taken inside the window', async () => {
+    const { queue, next, released, advance, now } = setup()
+    next.push(message('early', now() + TTL))
+    await queue.takeFromQueue(agentContext, { connectionId: 'c1' })
+    advance(10)
+    const attemptStart = now()
+    next.push(message('attempt', now() + TTL))
+    await queue.takeFromQueue(agentContext, { connectionId: 'c1' })
+
+    await expect(queue.releaseHeldClaims(agentContext, 'c1', now(), attemptStart)).resolves.toBe(1)
+    expect(released.map((call) => call.claims.map((claim) => claim.messageId))).toEqual([['attempt']])
+    // The earlier claim stays tracked, for its own session's acknowledgement or release.
+    expect(queue.trackedClaimCount).toBe(1)
+  })
+})
+
 describe('ClaimTrackingQueueTransportRepository push-first', () => {
   test('pushes a message for a live session before its write, and writes it claimed under the same id', async () => {
     const { add, inner, livePush, order, write, push, queue, now } = setupPushFirst()
@@ -194,7 +211,8 @@ describe('ClaimTrackingQueueTransportRepository push-first', () => {
     })
     expect(inner.addMessage).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ connectionId: 'live', messageId: '5001', claimedUntil: now() + TTL })
+      // Not announced as queued: a pickup started for it could take it after a release and send it nowhere.
+      expect.objectContaining({ connectionId: 'live', messageId: '5001', claimedUntil: now() + TTL, announce: false })
     )
     expect(queue.trackedClaimCount).toBe(1)
 

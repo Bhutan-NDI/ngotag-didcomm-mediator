@@ -364,15 +364,33 @@ describe('StorageServiceMessageQueue', () => {
       payload: encryptedMessage(0),
       messageId,
       claimedUntil,
+      announce: false,
     })
 
     expect(written).toBe(messageId)
+    expect(emitter.emit).not.toHaveBeenCalled()
     expect(repository.records.get(messageId)?.claimedUntil).toBe(claimedUntil)
     expect(await queue.getAvailableMessageCount(context, { connectionId })).toBe(0)
     expect(await queue.takeFromQueue(context, { connectionId })).toEqual([])
 
     expect(await queue.releaseClaims(context, { connectionId, claims: [{ messageId, claimedUntil }] })).toBe(1)
     expect((await queue.takeFromQueue(context, { connectionId })).map((m) => m.id)).toEqual([messageId])
+  })
+
+  it('announces an ordinary write as queued', async () => {
+    const queue = new StorageServiceMessageQueue()
+    const emitter = { emit: vi.fn() }
+    const context = {
+      ...agentContext,
+      resolve: (token: unknown) => (token === EventEmitter ? emitter : agentContext.resolve(token as never)),
+    } as unknown as AgentContext
+
+    await queue.addMessage(context, { connectionId, recipientDids: [], payload: encryptedMessage(0) })
+
+    expect(emitter.emit).toHaveBeenCalledWith(context, {
+      type: 'DidCommMessageQueued',
+      payload: { connectionId },
+    })
   })
 
   it('rejects a claim TTL that is not a positive integer', () => {

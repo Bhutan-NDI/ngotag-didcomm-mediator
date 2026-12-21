@@ -28,7 +28,7 @@ export interface PreClaimingQueue {
   createMessageId(receivedAt: Date): string
   addMessage(
     agentContext: AgentContext,
-    options: AddMessageOptions & { messageId?: string; claimedUntil?: number }
+    options: AddMessageOptions & { messageId?: string; claimedUntil?: number; announce?: boolean }
   ): Promise<string> | string
 }
 
@@ -129,8 +129,11 @@ export class ClaimTrackingQueueTransportRepository implements ExtendedQueueTrans
         return false
       }
     )
+    // Not announced as queued: that would start a pickup from the queue for this live session, which finds the
+    // message claimed, or, if the session closes meanwhile, takes it after the release and sends it into the closed
+    // session, hiding it again for the claim TTL. A failed push announces it below.
     const written = Promise.resolve().then(() =>
-      this.inner.addMessage(agentContext, { ...options, receivedAt, messageId, claimedUntil })
+      this.inner.addMessage(agentContext, { ...options, receivedAt, messageId, claimedUntil, announce: false })
     )
     const writeKey = `${key}:${messageId}`
     this.pendingWrites.set(writeKey, written)
@@ -186,13 +189,15 @@ export class ClaimTrackingQueueTransportRepository implements ExtendedQueueTrans
   }
 
   /**
-   * Gives back the unacknowledged, unexpired claims this instance took for a connection at or before `takenBefore`.
-   * Resolves with the number the backend released (a claim already acknowledged or taken again is left alone).
+   * Gives back the unacknowledged, unexpired claims this instance took for a connection at or before `takenBefore`
+   * (and, when given, at or after `takenAfter`). Resolves with the number the backend released (a claim already
+   * acknowledged or taken again is left alone).
    */
   public async releaseHeldClaims(
     agentContext: AgentContext,
     connectionId: string,
-    takenBefore: number
+    takenBefore: number,
+    takenAfter = Number.NEGATIVE_INFINITY
   ): Promise<number> {
     if (!this.inner.releaseClaims) return 0
 
@@ -203,7 +208,7 @@ export class ClaimTrackingQueueTransportRepository implements ExtendedQueueTrans
     const now = this.now()
     const toRelease: HeldClaim[] = []
     for (const [messageId, claim] of claims) {
-      if (claim.takenAt > takenBefore) continue
+      if (claim.takenAt > takenBefore || claim.takenAt < takenAfter) continue
       claims.delete(messageId)
       if (claim.claimedUntil > now) {
         toRelease.push({

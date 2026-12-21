@@ -248,11 +248,17 @@ export class StorageServiceMessageQueue implements DidCommQueueTransportReposito
 
   /**
    * Besides Credo's options, takes `messageId` (from `createMessageId`) and `claimedUntil`, to write the message
-   * already claimed, as if a take had claimed it: for a caller that delivers it itself while it is written.
+   * already claimed, as if a take had claimed it: for a caller that delivers it itself while it is written. Such a
+   * caller passes `announce: false` to skip the queued-message event.
    */
   public async addMessage(
     agentContext: AgentContext,
-    options: AddMessageOptions & { telemetry?: TelemetryCarrier; messageId?: string; claimedUntil?: number }
+    options: AddMessageOptions & {
+      telemetry?: TelemetryCarrier
+      messageId?: string
+      claimedUntil?: number
+      announce?: boolean
+    }
   ) {
     const { connectionId, payload, telemetry, claimedUntil } = options
 
@@ -270,7 +276,7 @@ export class StorageServiceMessageQueue implements DidCommQueueTransportReposito
     record.claimedUntil = claimedUntil
     await messageRepository.save(agentContext, record)
 
-    this.emitMessageQueuedEvent(agentContext, connectionId)
+    if (options.announce !== false) this.emitMessageQueuedEvent(agentContext, connectionId)
 
     return id
   }

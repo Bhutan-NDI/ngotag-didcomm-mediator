@@ -78,18 +78,24 @@ export class DidCommTransportQueueDynamoDb implements DidCommQueueTransportRepos
 
   /**
    * Besides Credo's options, takes `messageId` (from `createMessageId`) and `claimedUntil`, to write the message
-   * already claimed (see `AddQueuedMessageOptions`).
+   * already claimed (see `AddQueuedMessageOptions`), and `announce: false` to skip the `DidCommMessageQueued` event,
+   * for a caller that delivers the message itself.
    */
   public async addMessage(
     agentContext: AgentContext,
-    options: AddMessageOptions & { telemetry?: Record<string, string>; messageId?: string; claimedUntil?: number }
+    options: AddMessageOptions & {
+      telemetry?: Record<string, string>
+      messageId?: string
+      claimedUntil?: number
+      announce?: boolean
+    }
   ): Promise<string> {
     const id = await this.client.addMessage({
       ...options,
       encryptedMessage: options.payload,
     })
 
-    this.emitMessageQueuedEvent(agentContext, options.connectionId)
+    if (options.announce !== false) this.emitMessageQueuedEvent(agentContext, options.connectionId)
 
     return id
   }

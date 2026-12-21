@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { DidCommMessageForwardingStrategy, DidCommMessagePickupSessionRole } from '@credo-ts/didcomm'
+import { DidCommMessageForwardingStrategy } from '@credo-ts/didcomm'
 import Redis from 'ioredis'
 import type { MediatorAgent } from '../agent.js'
 import { config, configuredMessageForwardingStrategy } from '../config.js'
 import { DidcommMessageQueuedEvent, MediatorEventTypes } from '../events.js'
+import type { ClaimTrackingQueueTransportRepository } from '../message-delivery/ClaimTrackingQueueTransportRepository.js'
+import { deliverToLocalSession } from '../message-delivery/deliverToLocalSession.js'
 import { handleQueuedMessageEvent } from '../message-delivery/handleQueuedMessageEvent.js'
 import {
   type DeliveryFallbackReason,
@@ -76,10 +78,13 @@ async function consumeRedisDelivery<T>(
 export async function loadRedisMessageDelivery({
   abortSignal,
   agent,
+  claims,
   redisClient,
 }: {
   abortSignal?: AbortSignal
   agent: MediatorAgent
+  /** Gives back the claims of a local delivery that failed (see the delivery callback below). */
+  claims?: Pick<ClaimTrackingQueueTransportRepository, 'releaseHeldClaims'>
   redisClient?: Redis.default
 }): Promise<() => Promise<void>> {
   if (config.cache.type !== 'redis' || config.messagePickup.multiInstanceDelivery.type !== 'redis') {
@@ -109,26 +114,14 @@ export async function loadRedisMessageDelivery({
     })
 
   const deliveryCoordinator = new QueuedMessageDeliveryCoordinator(
-    async (connectionId: string): Promise<boolean> => {
-      try {
-        const session = await agent.didcomm.messagePickup.getLiveModeSession({
-          connectionId,
-          role: DidCommMessagePickupSessionRole.MessageHolder,
-        })
-
-        if (!session) return false
-
-        agent.config.logger.debug('Found a local session. Delivering messages from queue.', { connectionId })
-        await agent.didcomm.messagePickup.deliverMessagesFromQueue({
-          pickupSessionId: session.id,
-        })
-        agent.config.logger.debug('Successfully delivered queued messages to a local session.', { connectionId })
-        return true
-      } catch (error) {
-        agent.config.logger.debug('Unable to deliver queued messages to a local session.', { connectionId, error })
-        return false
-      }
-    },
+    (connectionId: string): Promise<boolean> =>
+      deliverToLocalSession({
+        agentContext: agent.context,
+        messagePickup: agent.didcomm.messagePickup,
+        claims,
+        logger: agent.config.logger,
+        connectionId,
+      }),
     routeOrNotify,
     LOCAL_DELIVERY_TIMEOUT_MS,
     MESSAGE_HANDLING_TIMEOUT_MS

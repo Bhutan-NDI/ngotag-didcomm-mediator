@@ -282,6 +282,7 @@ export async function createAgent() {
   await loadPushNotificationSender(agent)
   const stopRedisDelivery = await loadRedisMessageDelivery({
     agent,
+    claims: claimTrackingQueue,
     abortSignal: abortController.signal,
     // FIXME: somehow reusing the same Redis client makes everything fail
     /* redisClient */
