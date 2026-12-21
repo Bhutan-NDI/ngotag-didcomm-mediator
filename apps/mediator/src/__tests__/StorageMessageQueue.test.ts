@@ -34,6 +34,12 @@ class FakeMessageRepository {
       .map((record) => this.copy(record))
   }
 
+  public async findById(_agentContext: AgentContext, id: string) {
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    const record = this.records.get(id)
+    return record ? this.copy(record) : null
+  }
+
   public async update(_agentContext: AgentContext, record: MessageRecord) {
     await new Promise((resolve) => setTimeout(resolve, 1))
     this.assertExists(record.id)
@@ -281,6 +287,64 @@ describe('StorageServiceMessageQueue', () => {
     vi.restoreAllMocks()
     const retried = await new StorageServiceMessageQueue({ claimLock }).takeFromQueue(agentContext, { connectionId })
     expect(retried.map((m) => m.id)).toEqual(['message-0', 'message-1'])
+  })
+
+  it('returns the claim each taken message holds, so it can be given back', async () => {
+    seed(repository, 2)
+    const queue = new StorageServiceMessageQueue({ claimTtlMs: 30_000 })
+
+    const taken = (await queue.takeFromQueue(agentContext, { connectionId })) as Array<{ claimedUntil?: number }>
+
+    expect(taken.map((m) => m.claimedUntil)).toEqual([
+      repository.records.get('message-0')?.claimedUntil,
+      repository.records.get('message-1')?.claimedUntil,
+    ])
+    expect(taken[0].claimedUntil).toBeGreaterThan(Date.now())
+  })
+
+  it('gives back claims early, so the next take returns those messages at once', async () => {
+    seed(repository, 2)
+    const claimLock = new FakeClaimLock()
+    const queue = new StorageServiceMessageQueue({ claimLock })
+    const taken = (await queue.takeFromQueue(agentContext, { connectionId })) as unknown as Array<{
+      id: string
+      claimedUntil: number
+    }>
+    expect(await queue.takeFromQueue(agentContext, { connectionId })).toEqual([])
+
+    const released = await queue.releaseClaims(agentContext, {
+      connectionId,
+      claims: taken.map((m) => ({ messageId: m.id, claimedUntil: m.claimedUntil })),
+    })
+
+    expect(released).toBe(2)
+    expect(claimLock.held.size).toBe(0)
+    const retaken = await queue.takeFromQueue(agentContext, { connectionId })
+    expect(retaken.map((m) => m.id)).toEqual(['message-0', 'message-1'])
+  })
+
+  it('leaves alone a claim taken again since, and a message acknowledged since', async () => {
+    seed(repository, 2)
+    const claimLock = new FakeClaimLock()
+    const queue = new StorageServiceMessageQueue({ claimLock })
+    const taken = (await queue.takeFromQueue(agentContext, { connectionId })) as unknown as Array<{
+      id: string
+      claimedUntil: number
+    }>
+    // message-0 acknowledged; message-1 claimed again by a newer take after its claim lapsed.
+    await queue.removeMessages(agentContext, { connectionId, messageIds: ['message-0'] })
+    const newer = taken[1].claimedUntil + 1
+    const record = repository.records.get('message-1')
+    if (record) record.claimedUntil = newer
+
+    const released = await queue.releaseClaims(agentContext, {
+      connectionId,
+      claims: taken.map((m) => ({ messageId: m.id, claimedUntil: m.claimedUntil })),
+    })
+
+    expect(released).toBe(0)
+    expect(repository.records.get('message-1')?.claimedUntil).toBe(newer)
+    expect(claimLock.held.has('message-1')).toBe(true)
   })
 
   it('rejects a claim TTL that is not a positive integer', () => {

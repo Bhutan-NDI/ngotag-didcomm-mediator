@@ -37,6 +37,8 @@ import {
   wsSessionClosed,
   wsSessionOpened,
 } from './instrumentation/metrics.js'
+import { ClaimTrackingQueueTransportRepository } from './message-delivery/ClaimTrackingQueueTransportRepository.js'
+import { wireLiveSessionClaimRelease } from './message-delivery/liveSessionClaimRelease.js'
 import { StorageServiceMessageQueue } from './storage/StorageMessageQueue.js'
 import { registerWebSocketTelemetryContext } from './telemetry/api.js'
 import { AdmissionHttpInboundTransport } from './transports/AdmissionHttpInboundTransport.js'
@@ -110,6 +112,7 @@ interface RuntimeHandles {
   stopHeartbeat: () => void
   stopQueue: () => Promise<void>
   stopRedisDelivery: () => Promise<void>
+  stopClaimRelease: () => void
 }
 
 const runtimeHandles = new WeakMap<Agent, RuntimeHandles>()
@@ -140,8 +143,13 @@ export async function createAgent() {
   // Wrap whichever pickup-queue backend is configured (credo | postgres | dynamodb)
   // so queue operations have the same telemetry regardless of backend.
   const baseQueueTransportRepository = await loadMessagePickupStorage({ redisClient })
-  const queueTransportRepository = new InstrumentedQueueTransportRepository(
+  // Remembers the claims of unacknowledged deliveries, so a closed live session can give them back early.
+  const claimTrackingQueue = new ClaimTrackingQueueTransportRepository(
     baseQueueTransportRepository,
+    config.messagePickup.claimTtlMs
+  )
+  const queueTransportRepository = new InstrumentedQueueTransportRepository(
+    claimTrackingQueue,
     config.messagePickup.storage.type
   )
   const storageModules = loadStorage()
@@ -272,6 +280,13 @@ export async function createAgent() {
     // FIXME: somehow reusing the same Redis client makes everything fail
     /* redisClient */
   })
+  const stopClaimRelease = wireLiveSessionClaimRelease({
+    agentContext: agent.context,
+    events: agent.events,
+    messagePickup: agent.didcomm.messagePickup,
+    queue: claimTrackingQueue,
+    logger,
+  })
 
   runtimeHandles.set(agent, {
     abortController,
@@ -282,6 +297,7 @@ export async function createAgent() {
     stopHeartbeat,
     stopQueue: () => queueTransportRepository.shutdown(agent.context),
     stopRedisDelivery,
+    stopClaimRelease,
   })
 
   return agent
@@ -297,6 +313,7 @@ export async function shutdownAgent(agent: Agent): Promise<void> {
   // runs even if an earlier one fails, so resources and telemetry are still released.
   const steps = [
     () => handles?.closeWebSocketClients(),
+    () => handles?.stopClaimRelease(),
     () => agent.shutdown(),
     () => handles?.stopRedisDelivery(),
     () => handles?.stopQueue(),

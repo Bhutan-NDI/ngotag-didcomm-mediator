@@ -104,7 +104,7 @@ export class StorageServiceMessageQueue implements DidCommQueueTransportReposito
       }
     } catch (error) {
       // Release what this take won, so a failed take does not hide those messages until the lease lapses.
-      await this.releaseClaims(agentContext, wonRecords, deleteMessages ? undefined : claimedUntil)
+      await this.releaseFailedTake(agentContext, wonRecords, deleteMessages ? undefined : claimedUntil)
       throw error
     }
 
@@ -113,9 +113,60 @@ export class StorageServiceMessageQueue implements DidCommQueueTransportReposito
       receivedAt: messageRecord.createdAt,
       encryptedMessage: messageRecord.message,
       telemetry: messageRecord.telemetry,
+      // The claim this take holds, so a caller can give it back early (see releaseClaims).
+      ...(deleteMessages ? {} : { claimedUntil }),
     }))
 
     return queuedMessages
+  }
+
+  /**
+   * Gives back claims that `takeFromQueue` made, before they lapse, so their messages can be taken again at once:
+   * for example when the live session they were sent to has closed before the recipient acknowledged them. A claim
+   * is released only while the record still holds the given claimedUntil, so a newer claim is never dropped.
+   * Resolves with the number of claims released.
+   */
+  public async releaseClaims(
+    agentContext: AgentContext,
+    options: { connectionId: string; claims: Array<{ messageId: string; claimedUntil: number }> }
+  ): Promise<number> {
+    const { connectionId, claims } = options
+    if (claims.length === 0) return 0
+
+    // In line with this instance's takes for the connection, so a release never interleaves with a take's read-then-claim.
+    return this.serializePerConnection(`${agentContext.contextCorrelationId}:${connectionId}`, async () => {
+      const messageRepository = agentContext.resolve(MessageRepository)
+      const results = await Promise.allSettled(
+        claims.map(async ({ messageId, claimedUntil }) => {
+          const record = await messageRepository.findById(agentContext, messageId)
+          // Acknowledged since, or claimed again by a newer take: nothing of ours to release.
+          if (!record || record.claimedUntil !== claimedUntil) return undefined
+          record.claimedUntil = undefined
+          await messageRepository.update(agentContext, record)
+          return record.id
+        })
+      )
+      const releasedIds = results.flatMap((result) =>
+        result.status === 'fulfilled' && result.value !== undefined ? [result.value] : []
+      )
+      for (const result of results) {
+        if (result.status === 'rejected' && !(result.reason instanceof RecordNotFoundError)) {
+          agentContext.config.logger.warn('Unable to release a message claim; it lapses after the claim TTL', {
+            connectionId,
+            error: result.reason,
+          })
+        }
+      }
+
+      try {
+        await this.claimLock?.release(releasedIds)
+      } catch (error) {
+        agentContext.config.logger.warn('Unable to release message claim locks; they lapse after the claim TTL', {
+          error,
+        })
+      }
+      return releasedIds.length
+    })
   }
 
   /** Takes up to count records, in queue order, that the claim lock grants to this instance. */
@@ -136,7 +187,7 @@ export class StorageServiceMessageQueue implements DidCommQueueTransportReposito
   }
 
   /** Best effort: clears record claims this take wrote (when claimedUntil is given) and its lock keys. */
-  private async releaseClaims(agentContext: AgentContext, records: MessageRecord[], claimedUntil?: number) {
+  private async releaseFailedTake(agentContext: AgentContext, records: MessageRecord[], claimedUntil?: number) {
     const messageRepository = agentContext.resolve(MessageRepository)
     if (claimedUntil !== undefined) {
       await Promise.allSettled(

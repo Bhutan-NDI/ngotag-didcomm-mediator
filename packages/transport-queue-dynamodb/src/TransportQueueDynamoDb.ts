@@ -84,6 +84,20 @@ export class DidCommTransportQueueDynamoDb implements DidCommQueueTransportRepos
     return id
   }
 
+  /**
+   * Gives back claims that `takeFromQueue` made, before they lapse (see `DynamoDbClientRepository.releaseHeldClaims`).
+   * Each message `takeFromQueue` returns carries its `claimedUntil`. Resolves with the number of claims released.
+   */
+  public async releaseClaims(
+    _agentContext: AgentContext,
+    options: {
+      connectionId: string
+      claims: Array<{ messageId: string; recipientDids: string[]; claimedUntil: number }>
+    }
+  ): Promise<number> {
+    return await this.client.releaseHeldClaims(options)
+  }
+
   public async removeMessages(_agentContext: AgentContext, options: RemoveMessagesOptions): Promise<void> {
     await this.client.removeMessages({
       connectionId: options.connectionId,

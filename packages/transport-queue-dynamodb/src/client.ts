@@ -499,7 +499,8 @@ export class DynamoDbClientRepository {
       if (wanted === undefined || found.length < wanted) break
     }
 
-    return claimed.map(({ message: { claimedUntil: _claimedUntil, ...message } }) => message)
+    // Each message carries the claim this take holds on it, so a caller can give the claim back early.
+    return claimed.map(({ message, claimedUntil }) => ({ ...message, claimedUntil }))
   }
 
   /** Resolves false when another delivery holds the message or it was acknowledged since it was read. */
@@ -524,11 +525,34 @@ export class DynamoDbClientRepository {
     }
   }
 
+  /**
+   * Gives back claims before they lapse, so their messages can be taken again at once: for example when the live
+   * session they were sent to has closed before the recipient acknowledged them. A claim is released only while it
+   * still holds the given claimedUntil, so a newer claim is never dropped. Resolves with the number released.
+   */
+  async releaseHeldClaims(options: {
+    connectionId: string
+    claims: Array<{ messageId: string; recipientDids: string[]; claimedUntil: number }>
+  }): Promise<number> {
+    const { connectionId, claims } = options
+    if (claims.length === 0) return 0
+
+    const metadata = await this.getRecipientIndexMetadataForRead(connectionId)
+    return this.releaseClaims(
+      connectionId,
+      claims.map(({ messageId, recipientDids, claimedUntil }) => ({
+        message: { id: messageId, recipientDids },
+        claimedUntil,
+      })),
+      metadata
+    )
+  }
+
   private async releaseClaims(
     connectionId: string,
-    claims: Array<{ message: QueuedMessage; claimedUntil: number }>,
+    claims: Array<{ message: Pick<QueuedMessage, 'id' | 'recipientDids'>; claimedUntil: number }>,
     metadata: RecipientIndexMetadata | undefined
-  ): Promise<void> {
+  ): Promise<number> {
     const results = await this.settleWithConcurrency(claims, ({ message, claimedUntil }) =>
       this.writeClaim(connectionId, message, metadata, {
         UpdateExpression: 'REMOVE claimedUntil',
@@ -545,12 +569,13 @@ export class DynamoDbClientRepository {
         })
       }
     }
+    return results.filter((result) => result.status === 'fulfilled').length
   }
 
   /** Updates the canonical item, mirroring the update onto its recipient index entries when it is indexed. */
   private async writeClaim(
     connectionId: string,
-    message: QueuedMessage,
+    message: Pick<QueuedMessage, 'id' | 'recipientDids'>,
     metadata: RecipientIndexMetadata | undefined,
     update: { UpdateExpression: string; ConditionExpression: string; values: Record<string, number> }
   ): Promise<void> {
