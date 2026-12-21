@@ -28,6 +28,7 @@ import {
   effectiveCredoMessageForwardingStrategy,
   logger,
 } from './config.js'
+import { cacheX25519Conversion } from './crypto/cacheX25519Conversion.js'
 import { wireEventInstrumentation } from './instrumentation/eventInstrumentation.js'
 import { InstrumentationOverridesModule } from './instrumentation/InstrumentationOverridesModule.js'
 import { InstrumentedQueueTransportRepository } from './instrumentation/InstrumentedQueueTransportRepository.js'
@@ -120,6 +121,9 @@ interface RuntimeHandles {
 const runtimeHandles = new WeakMap<Agent, RuntimeHandles>()
 
 export async function createAgent() {
+  // Credo recomputes the Ed25519 -> X25519 key conversion on every pack and unpack; remember it (see the module).
+  cacheX25519Conversion()
+
   // We create our own instance of express here. This is not required
   // but allows use to use the same server (and port) for both WebSockets and HTTP
   const app = express()
