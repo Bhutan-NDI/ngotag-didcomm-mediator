@@ -1,11 +1,15 @@
-import type { AgentContext } from '@credo-ts/core'
+import { type AgentContext, EventEmitter } from '@credo-ts/core'
 import {
   DidCommAttachment,
   DidCommEnvelopeService,
+  DidCommEventTypes,
   DidCommMessageDeliveryV2Message,
   DidCommMessagePickupSessionRole,
   DidCommMessagePickupSessionService,
+  type DidCommMessageSentEvent,
+  DidCommOutboundMessageContext,
   DidCommTransportService,
+  OutboundMessageSendStatus,
   type QueuedDidCommMessage,
 } from '@credo-ts/didcomm'
 
@@ -19,7 +23,8 @@ export type LivePush = (message: QueuedDidCommMessage) => Promise<void>
  * attachment, its queue id as the attachment id, so the recipient's `messages-received` acknowledges it), packed for
  * the session's keys and written to that session only (the steps of Credo's `sendMessageToSession`). Unlike
  * `DidCommMessageSender.sendMessage`, a failed write is not retried through other transports or queued again: the
- * caller still holds the message in the queue.
+ * caller still holds the message in the queue. A push that was sent raises `DidCommMessageSent` as `sendMessage` does,
+ * so it is counted with every other delivery.
  */
 export function livePushToLocalSession(agentContext: AgentContext, connectionId: string): LivePush | undefined {
   const liveSession = agentContext
@@ -44,5 +49,12 @@ export function livePushToLocalSession(agentContext: AgentContext, connectionId:
     })
     const encryptedMessage = await envelopeService.packMessage(agentContext, delivery, keys)
     await transportSession.send(agentContext, encryptedMessage)
+    agentContext.resolve(EventEmitter).emit<DidCommMessageSentEvent>(agentContext, {
+      type: DidCommEventTypes.DidCommMessageSent,
+      payload: {
+        message: new DidCommOutboundMessageContext(delivery, { agentContext, sessionId: transportSession.id }),
+        status: OutboundMessageSendStatus.SentToSession,
+      },
+    })
   }
 }

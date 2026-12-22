@@ -1,10 +1,12 @@
-import type { AgentContext } from '@credo-ts/core'
+import { type AgentContext, EventEmitter } from '@credo-ts/core'
 import {
   DidCommEnvelopeService,
+  DidCommEventTypes,
   DidCommMessageDeliveryV2Message,
   DidCommMessagePickupSessionRole,
   DidCommMessagePickupSessionService,
   DidCommTransportService,
+  OutboundMessageSendStatus,
 } from '@credo-ts/didcomm'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -30,15 +32,17 @@ function setup({
     transportSession ? { id: 'socket', type: 'WebSocket', keys: sessionKeys ? keys : undefined, send } : undefined
   )
   const packMessage = vi.fn(async () => ({ ...payload, ciphertext: 'packed' }))
+  const emit = vi.fn()
   const agentContext = {
     resolve: (token: unknown) => {
       if (token === DidCommMessagePickupSessionService) return { getLiveSessionByConnectionId }
       if (token === DidCommTransportService) return { findSessionById }
       if (token === DidCommEnvelopeService) return { packMessage }
+      if (token === EventEmitter) return { emit }
       throw new Error(`Unexpected resolve of ${String(token)}`)
     },
   } as unknown as AgentContext
-  return { agentContext, getLiveSessionByConnectionId, findSessionById, packMessage, send }
+  return { agentContext, getLiveSessionByConnectionId, findSessionById, packMessage, send, emit }
 }
 
 describe('livePushToLocalSession', () => {
@@ -67,8 +71,22 @@ describe('livePushToLocalSession', () => {
     expect(send).toHaveBeenCalledWith(agentContext, { ...payload, ciphertext: 'packed' })
   })
 
+  test('reports a sent push as Credo reports a message sent to a session', async () => {
+    const { agentContext, emit } = setup()
+
+    await livePushToLocalSession(agentContext, 'live')?.({ id: '1', receivedAt: new Date(), encryptedMessage: payload })
+
+    expect(emit).toHaveBeenCalledExactlyOnceWith(agentContext, {
+      type: DidCommEventTypes.DidCommMessageSent,
+      payload: {
+        message: expect.objectContaining({ message: expect.any(DidCommMessageDeliveryV2Message), sessionId: 'socket' }),
+        status: OutboundMessageSendStatus.SentToSession,
+      },
+    })
+  })
+
   test('rejects when the session cannot take the message, so the caller keeps it queued', async () => {
-    const { agentContext, send } = setup()
+    const { agentContext, send, emit } = setup()
     send.mockRejectedValueOnce(new Error('socket closed'))
 
     const push = livePushToLocalSession(agentContext, 'live')
@@ -76,6 +94,7 @@ describe('livePushToLocalSession', () => {
     await expect(push?.({ id: '1', receivedAt: new Date(), encryptedMessage: payload })).rejects.toThrow(
       'socket closed'
     )
+    expect(emit).not.toHaveBeenCalled()
   })
 
   test('offers no push without a pickup v2 live session on this instance, its socket, or its keys', () => {
