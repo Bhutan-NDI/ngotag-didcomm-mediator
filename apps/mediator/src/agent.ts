@@ -2,6 +2,7 @@ import type { Socket } from 'node:net'
 import { AskarModule, AskarStoreDuplicateError } from '@credo-ts/askar'
 import { Agent } from '@credo-ts/core'
 import {
+  DidCommMessageForwardingStrategy,
   DidCommMessageHandlerRegistry,
   DidCommMessageSender,
   DidCommMimeType,
@@ -27,6 +28,7 @@ import {
   effectiveCredoMessageForwardingStrategy,
   logger,
 } from './config.js'
+import { cacheX25519Conversion } from './crypto/cacheX25519Conversion.js'
 import { wireEventInstrumentation } from './instrumentation/eventInstrumentation.js'
 import { InstrumentationOverridesModule } from './instrumentation/InstrumentationOverridesModule.js'
 import { InstrumentedQueueTransportRepository } from './instrumentation/InstrumentedQueueTransportRepository.js'
@@ -37,6 +39,10 @@ import {
   wsSessionClosed,
   wsSessionOpened,
 } from './instrumentation/metrics.js'
+import { ClaimTrackingQueueTransportRepository } from './message-delivery/ClaimTrackingQueueTransportRepository.js'
+import { livePushToLocalSession } from './message-delivery/livePushToLocalSession.js'
+import { wireLiveSessionClaimRelease } from './message-delivery/liveSessionClaimRelease.js'
+import { releaseClaimsOfFailedDelivery } from './message-delivery/releaseClaimsOfFailedDelivery.js'
 import { StorageServiceMessageQueue } from './storage/StorageMessageQueue.js'
 import { registerWebSocketTelemetryContext } from './telemetry/api.js'
 import { AdmissionHttpInboundTransport } from './transports/AdmissionHttpInboundTransport.js'
@@ -110,11 +116,15 @@ interface RuntimeHandles {
   stopHeartbeat: () => void
   stopQueue: () => Promise<void>
   stopRedisDelivery: () => Promise<void>
+  stopClaimRelease: () => void
 }
 
 const runtimeHandles = new WeakMap<Agent, RuntimeHandles>()
 
 export async function createAgent() {
+  // Credo recomputes the Ed25519 -> X25519 key conversion on every pack and unpack; remember it (see the module).
+  cacheX25519Conversion()
+
   // We create our own instance of express here. This is not required
   // but allows use to use the same server (and port) for both WebSockets and HTTP
   const app = express()
@@ -140,8 +150,13 @@ export async function createAgent() {
   // Wrap whichever pickup-queue backend is configured (credo | postgres | dynamodb)
   // so queue operations have the same telemetry regardless of backend.
   const baseQueueTransportRepository = await loadMessagePickupStorage({ redisClient })
-  const queueTransportRepository = new InstrumentedQueueTransportRepository(
+  // Remembers the claims of unacknowledged deliveries, so a closed live session can give them back early.
+  const claimTrackingQueue = new ClaimTrackingQueueTransportRepository(
     baseQueueTransportRepository,
+    config.messagePickup.claimTtlMs
+  )
+  const queueTransportRepository = new InstrumentedQueueTransportRepository(
+    claimTrackingQueue,
     config.messagePickup.storage.type
   )
   const storageModules = loadStorage()
@@ -263,7 +278,9 @@ export async function createAgent() {
     registerDbPoolAccessor('pickup', getPoolStats)
   }
   wireEventInstrumentation(agent)
-  instrumentQueuedDelivery(agent.dependencyManager.resolve(DidCommMessageSender))
+  const messageSender = agent.dependencyManager.resolve(DidCommMessageSender)
+  instrumentQueuedDelivery(messageSender)
+  releaseClaimsOfFailedDelivery(messageSender, claimTrackingQueue, logger)
 
   await loadPushNotificationSender(agent)
   const stopRedisDelivery = await loadRedisMessageDelivery({
@@ -271,6 +288,18 @@ export async function createAgent() {
     abortSignal: abortController.signal,
     // FIXME: somehow reusing the same Redis client makes everything fail
     /* redisClient */
+  })
+  // In queue-and-live mode, push a message for a wallet with a live session here while it is written, not after
+  // (see addMessage). Queue-only keeps every message queued; direct delivery does not queue.
+  if (configuredMessageForwardingStrategy === DidCommMessageForwardingStrategy.QueueAndLiveModeDelivery) {
+    claimTrackingQueue.enableLivePushFirst(livePushToLocalSession)
+  }
+  const stopClaimRelease = wireLiveSessionClaimRelease({
+    agentContext: agent.context,
+    events: agent.events,
+    messagePickup: agent.didcomm.messagePickup,
+    queue: claimTrackingQueue,
+    logger,
   })
 
   runtimeHandles.set(agent, {
@@ -282,6 +311,7 @@ export async function createAgent() {
     stopHeartbeat,
     stopQueue: () => queueTransportRepository.shutdown(agent.context),
     stopRedisDelivery,
+    stopClaimRelease,
   })
 
   return agent
@@ -297,6 +327,7 @@ export async function shutdownAgent(agent: Agent): Promise<void> {
   // runs even if an earlier one fails, so resources and telemetry are still released.
   const steps = [
     () => handles?.closeWebSocketClients(),
+    () => handles?.stopClaimRelease(),
     () => agent.shutdown(),
     () => handles?.stopRedisDelivery(),
     () => handles?.stopQueue(),

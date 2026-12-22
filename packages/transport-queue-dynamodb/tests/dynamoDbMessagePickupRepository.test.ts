@@ -8,7 +8,10 @@ const agentContext = new AgentContext({
   dependencyManager: new DependencyManager(),
 })
 
-agentContext.dependencyManager.registerInstance(EventEmitter, { emit: () => {} } as unknown as EventEmitter)
+const emitted: unknown[] = []
+agentContext.dependencyManager.registerInstance(EventEmitter, {
+  emit: (_context: AgentContext, event: unknown) => emitted.push(event),
+} as unknown as EventEmitter)
 
 suite('dynamoDbMessagePickupRepository', () => {
   let repository: DidCommTransportQueueDynamoDb
@@ -33,6 +36,25 @@ suite('dynamoDbMessagePickupRepository', () => {
       payload: { ciphertext: 'a', iv: 'a', protected: 'a', tag: 'a' },
       recipientDids: ['did:web:example.org'],
     })
+  })
+
+  test('announces a written message as queued, unless asked not to', async () => {
+    const quietConnectionId = randomUUID()
+    emitted.length = 0
+    await repository.addMessage(agentContext, {
+      connectionId: quietConnectionId,
+      payload: { ciphertext: 'q', iv: 'q', protected: 'q', tag: 'q' },
+      recipientDids: ['did:web:example.org'],
+      announce: false,
+    })
+    expect(emitted).toEqual([])
+
+    await repository.addMessage(agentContext, {
+      connectionId: quietConnectionId,
+      payload: { ciphertext: 'q', iv: 'q', protected: 'q', tag: 'q' },
+      recipientDids: ['did:web:example.org'],
+    })
+    expect(emitted).toEqual([{ type: 'DidCommMessageQueued', payload: { connectionId: quietConnectionId } }])
   })
 
   test('count available messages', async () => {

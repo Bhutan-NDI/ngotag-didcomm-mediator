@@ -1,4 +1,4 @@
-import { type AgentContext, RecordNotFoundError } from '@credo-ts/core'
+import { type AgentContext, EventEmitter, RecordNotFoundError } from '@credo-ts/core'
 import type { DidCommEncryptedMessage } from '@credo-ts/didcomm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MessageClaimLock } from '../storage/MessageClaimLock.js'
@@ -32,6 +32,12 @@ class FakeMessageRepository {
     return [...this.records.values()]
       .filter((record) => record.connectionId === connectionId)
       .map((record) => this.copy(record))
+  }
+
+  public async findById(_agentContext: AgentContext, id: string) {
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    const record = this.records.get(id)
+    return record ? this.copy(record) : null
   }
 
   public async update(_agentContext: AgentContext, record: MessageRecord) {
@@ -281,6 +287,110 @@ describe('StorageServiceMessageQueue', () => {
     vi.restoreAllMocks()
     const retried = await new StorageServiceMessageQueue({ claimLock }).takeFromQueue(agentContext, { connectionId })
     expect(retried.map((m) => m.id)).toEqual(['message-0', 'message-1'])
+  })
+
+  it('returns the claim each taken message holds, so it can be given back', async () => {
+    seed(repository, 2)
+    const queue = new StorageServiceMessageQueue({ claimTtlMs: 30_000 })
+
+    const taken = (await queue.takeFromQueue(agentContext, { connectionId })) as Array<{ claimedUntil?: number }>
+
+    expect(taken.map((m) => m.claimedUntil)).toEqual([
+      repository.records.get('message-0')?.claimedUntil,
+      repository.records.get('message-1')?.claimedUntil,
+    ])
+    expect(taken[0].claimedUntil).toBeGreaterThan(Date.now())
+  })
+
+  it('gives back claims early, so the next take returns those messages at once', async () => {
+    seed(repository, 2)
+    const claimLock = new FakeClaimLock()
+    const queue = new StorageServiceMessageQueue({ claimLock })
+    const taken = (await queue.takeFromQueue(agentContext, { connectionId })) as unknown as Array<{
+      id: string
+      claimedUntil: number
+    }>
+    expect(await queue.takeFromQueue(agentContext, { connectionId })).toEqual([])
+
+    const released = await queue.releaseClaims(agentContext, {
+      connectionId,
+      claims: taken.map((m) => ({ messageId: m.id, claimedUntil: m.claimedUntil })),
+    })
+
+    expect(released).toBe(2)
+    expect(claimLock.held.size).toBe(0)
+    const retaken = await queue.takeFromQueue(agentContext, { connectionId })
+    expect(retaken.map((m) => m.id)).toEqual(['message-0', 'message-1'])
+  })
+
+  it('leaves alone a claim taken again since, and a message acknowledged since', async () => {
+    seed(repository, 2)
+    const claimLock = new FakeClaimLock()
+    const queue = new StorageServiceMessageQueue({ claimLock })
+    const taken = (await queue.takeFromQueue(agentContext, { connectionId })) as unknown as Array<{
+      id: string
+      claimedUntil: number
+    }>
+    // message-0 acknowledged; message-1 claimed again by a newer take after its claim lapsed.
+    await queue.removeMessages(agentContext, { connectionId, messageIds: ['message-0'] })
+    const newer = taken[1].claimedUntil + 1
+    const record = repository.records.get('message-1')
+    if (record) record.claimedUntil = newer
+
+    const released = await queue.releaseClaims(agentContext, {
+      connectionId,
+      claims: taken.map((m) => ({ messageId: m.id, claimedUntil: m.claimedUntil })),
+    })
+
+    expect(released).toBe(0)
+    expect(repository.records.get('message-1')?.claimedUntil).toBe(newer)
+    expect(claimLock.held.has('message-1')).toBe(true)
+  })
+
+  it('writes a message already claimed under the id given, hidden from takes until the claim is given back', async () => {
+    const claimLock = new FakeClaimLock()
+    const queue = new StorageServiceMessageQueue({ claimLock })
+    const emitter = { emit: vi.fn() }
+    const context = {
+      ...agentContext,
+      resolve: (token: unknown) => (token === EventEmitter ? emitter : agentContext.resolve(token as never)),
+    } as unknown as AgentContext
+    const messageId = queue.createMessageId(new Date())
+    const claimedUntil = Date.now() + 30_000
+
+    const written = await queue.addMessage(context, {
+      connectionId,
+      recipientDids: [],
+      payload: encryptedMessage(0),
+      messageId,
+      claimedUntil,
+      announce: false,
+    })
+
+    expect(written).toBe(messageId)
+    expect(emitter.emit).not.toHaveBeenCalled()
+    expect(repository.records.get(messageId)?.claimedUntil).toBe(claimedUntil)
+    expect(await queue.getAvailableMessageCount(context, { connectionId })).toBe(0)
+    expect(await queue.takeFromQueue(context, { connectionId })).toEqual([])
+
+    expect(await queue.releaseClaims(context, { connectionId, claims: [{ messageId, claimedUntil }] })).toBe(1)
+    expect((await queue.takeFromQueue(context, { connectionId })).map((m) => m.id)).toEqual([messageId])
+  })
+
+  it('announces an ordinary write as queued', async () => {
+    const queue = new StorageServiceMessageQueue()
+    const emitter = { emit: vi.fn() }
+    const context = {
+      ...agentContext,
+      resolve: (token: unknown) => (token === EventEmitter ? emitter : agentContext.resolve(token as never)),
+    } as unknown as AgentContext
+
+    await queue.addMessage(context, { connectionId, recipientDids: [], payload: encryptedMessage(0) })
+
+    expect(emitter.emit).toHaveBeenCalledWith(context, {
+      type: 'DidCommMessageQueued',
+      payload: { connectionId },
+    })
   })
 
   it('rejects a claim TTL that is not a positive integer', () => {

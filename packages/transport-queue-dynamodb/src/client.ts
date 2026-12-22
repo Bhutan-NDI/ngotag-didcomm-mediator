@@ -35,6 +35,13 @@ export type AddQueuedMessageOptions = {
   recipientDids: string[]
   encryptedMessage: DidCommEncryptedMessage
   telemetry?: Record<string, string>
+  /** An id from `createMessageId`, for a caller that needs the id before the write completes. */
+  messageId?: string
+  /**
+   * Writes the message already claimed until this time, as if a take had claimed it, so no take returns it
+   * meanwhile: for a caller that delivers the message itself while it is written.
+   */
+  claimedUntil?: number
 }
 
 export type RemoveQueuedMessageOptions = {
@@ -499,7 +506,8 @@ export class DynamoDbClientRepository {
       if (wanted === undefined || found.length < wanted) break
     }
 
-    return claimed.map(({ message: { claimedUntil: _claimedUntil, ...message } }) => message)
+    // Each message carries the claim this take holds on it, so a caller can give the claim back early.
+    return claimed.map(({ message, claimedUntil }) => ({ ...message, claimedUntil }))
   }
 
   /** Resolves false when another delivery holds the message or it was acknowledged since it was read. */
@@ -524,11 +532,34 @@ export class DynamoDbClientRepository {
     }
   }
 
+  /**
+   * Gives back claims before they lapse, so their messages can be taken again at once: for example when the live
+   * session they were sent to has closed before the recipient acknowledged them. A claim is released only while it
+   * still holds the given claimedUntil, so a newer claim is never dropped. Resolves with the number released.
+   */
+  async releaseHeldClaims(options: {
+    connectionId: string
+    claims: Array<{ messageId: string; recipientDids: string[]; claimedUntil: number }>
+  }): Promise<number> {
+    const { connectionId, claims } = options
+    if (claims.length === 0) return 0
+
+    const metadata = await this.getRecipientIndexMetadataForRead(connectionId)
+    return this.releaseClaims(
+      connectionId,
+      claims.map(({ messageId, recipientDids, claimedUntil }) => ({
+        message: { id: messageId, recipientDids },
+        claimedUntil,
+      })),
+      metadata
+    )
+  }
+
   private async releaseClaims(
     connectionId: string,
-    claims: Array<{ message: QueuedMessage; claimedUntil: number }>,
+    claims: Array<{ message: Pick<QueuedMessage, 'id' | 'recipientDids'>; claimedUntil: number }>,
     metadata: RecipientIndexMetadata | undefined
-  ): Promise<void> {
+  ): Promise<number> {
     const results = await this.settleWithConcurrency(claims, ({ message, claimedUntil }) =>
       this.writeClaim(connectionId, message, metadata, {
         UpdateExpression: 'REMOVE claimedUntil',
@@ -545,12 +576,13 @@ export class DynamoDbClientRepository {
         })
       }
     }
+    return results.filter((result) => result.status === 'fulfilled').length
   }
 
   /** Updates the canonical item, mirroring the update onto its recipient index entries when it is indexed. */
   private async writeClaim(
     connectionId: string,
-    message: QueuedMessage,
+    message: Pick<QueuedMessage, 'id' | 'recipientDids'>,
     metadata: RecipientIndexMetadata | undefined,
     update: { UpdateExpression: string; ConditionExpression: string; values: Record<string, number> }
   ): Promise<void> {
@@ -818,26 +850,35 @@ export class DynamoDbClientRepository {
     }
   }
 
+  /**
+   * The id `addMessage` gives a message received at `receivedAt`: ids sort in receipt order. A caller that needs
+   * the id before the write completes passes it back as `messageId`.
+   */
+  createMessageId(receivedAt: Date): string {
+    return `${receivedAt.getTime()}${randomInt(0, 999).toString().padStart(3, '0')}`
+  }
+
   async addMessage(options: AddQueuedMessageOptions): Promise<string> {
     // DynamoDB would refuse the write, after a round trip and inside a transaction. Refuse it here instead,
     // before anything is sent, with an error the caller can tell apart from a failed write.
     assertQueuedMessageFits(options)
 
     const metadata = await this.prepareRecipientIndex(options.connectionId)
-    const randomizer = randomInt(0, 999).toString().padStart(3, '0')
     const receivedAt = options.receivedAt ?? new Date()
-    const messageId = `${receivedAt.getTime()}${randomizer}`
+    const messageId = options.messageId ?? this.createMessageId(receivedAt)
+    const { claimedUntil } = options
     const messageUpdate = {
       TableName: this.tableName,
       Key: marshall({ connectionId: options.connectionId, messageId: Number(messageId) }),
       UpdateExpression: `set encryptedMessage = :em, recipientDids = :rd, receivedAt = :ra${
         options.telemetry ? ', telemetry = :tc' : ''
-      }`,
+      }${claimedUntil !== undefined ? ', claimedUntil = :cu' : ''}`,
       ExpressionAttributeValues: marshall({
         ':em': options.encryptedMessage,
         ':rd': options.recipientDids,
         ':ra': receivedAt.getTime(),
         ...(options.telemetry ? { ':tc': options.telemetry } : {}),
+        ...(claimedUntil !== undefined ? { ':cu': claimedUntil } : {}),
       }),
     }
 
@@ -869,6 +910,8 @@ export class DynamoDbClientRepository {
                 connectionId: options.connectionId,
                 recipientMessageId: this.recipientIndexSortKey(recipientDid, messageId),
                 messageId: Number(messageId),
+                // Mirrors the canonical claim, as writeClaim does, so recipient-scoped takes skip it too.
+                ...(claimedUntil !== undefined ? { claimedUntil } : {}),
               }),
             },
           })),

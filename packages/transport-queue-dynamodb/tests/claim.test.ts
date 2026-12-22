@@ -126,12 +126,120 @@ suite('dynamodb pickup v2 claim on take', () => {
     expect(await shortLease.getMessageCount(connectionId)).toBe(0)
   })
 
-  test('does not expose the claim on returned messages', async () => {
+  test('returns the claim this take holds on each message, never a stale one read from the item', async () => {
+    const shortLease = await createClient({ claimTtlMs: 300 })
     const connectionId = randomUUID()
     await queueMessages(connectionId, 1)
 
-    const [message] = await instanceA.getMessages({ connectionId, limit: 1 })
-    expect(message).not.toHaveProperty('claimedUntil')
+    const before = Date.now()
+    const [first] = await shortLease.getMessages({ connectionId, limit: 1 })
+    expect(first.claimedUntil).toBeGreaterThanOrEqual(before + 300)
+
+    // The item still carries the lapsed claim; the new take reports its own.
+    await sleep(400)
+    const retakenAt = Date.now()
+    const [second] = await shortLease.getMessages({ connectionId, limit: 1 })
+    expect(second.claimedUntil).toBeGreaterThanOrEqual(retakenAt + 300)
+  })
+
+  test('a claim given back early makes its messages available at once, on every path', async () => {
+    const connectionId = randomUUID()
+    const queued = await queueMessages(connectionId, 2)
+
+    const held = await instanceA.getMessages({ connectionId, recipientDid, limit: 10 })
+    expect(await instanceB.getMessageCount(connectionId)).toBe(0)
+    expect(await instanceB.getMessages({ connectionId, limit: 10 })).toEqual([])
+
+    const released = await instanceA.releaseHeldClaims({
+      connectionId,
+      claims: held.map((message) => ({
+        messageId: message.id,
+        recipientDids: message.recipientDids,
+        claimedUntil: message.claimedUntil as number,
+      })),
+    })
+
+    expect(released).toBe(2)
+    expect(await instanceB.getMessageCount(connectionId)).toBe(2)
+    expect(await instanceB.getMessageCount(connectionId, recipientDid)).toBe(2)
+    expect(ids(await instanceB.getMessages({ connectionId, recipientDid, limit: 10 }))).toEqual(queued)
+  })
+
+  test('giving back a claim leaves a newer claim and an acknowledged message alone', async () => {
+    const shortLease = await createClient({ claimTtlMs: 300 })
+    const connectionId = randomUUID()
+    const queued = await queueMessages(connectionId, 2)
+
+    const first = await shortLease.getMessages({ connectionId, limit: 10 })
+    await shortLease.removeMessages({ connectionId, messageIds: [queued[0]] })
+    await sleep(400)
+    // The lapsed claim on queued[1] is taken again by another instance.
+    const newer = await instanceB.getMessages({ connectionId, limit: 10 })
+    expect(ids(newer)).toEqual([queued[1]])
+
+    const released = await shortLease.releaseHeldClaims({
+      connectionId,
+      claims: first.map((message) => ({
+        messageId: message.id,
+        recipientDids: message.recipientDids,
+        claimedUntil: message.claimedUntil as number,
+      })),
+    })
+
+    expect(released).toBe(0)
+    expect(await instanceA.getMessageCount(connectionId)).toBe(0)
+    expect(await instanceA.getMessages({ connectionId, limit: 10 })).toEqual([])
+  })
+
+  test('a message written already claimed, under the id given, is hidden until its claim is given back', async () => {
+    const connectionId = randomUUID()
+    const receivedAt = new Date()
+    const messageId = instanceA.createMessageId(receivedAt)
+    const claimedUntil = Date.now() + 30_000
+
+    const written = await instanceA.addMessage({
+      connectionId,
+      receivedAt,
+      encryptedMessage,
+      recipientDids: [recipientDid],
+      messageId,
+      claimedUntil,
+    })
+
+    expect(written).toBe(messageId)
+    // Neither the connection path nor the recipient-scoped path returns or counts it while the claim holds.
+    expect(await instanceB.getMessageCount(connectionId)).toBe(0)
+    expect(await instanceB.getMessageCount(connectionId, recipientDid)).toBe(0)
+    expect(await instanceB.getMessages({ connectionId, limit: 10 })).toEqual([])
+    expect(await instanceB.getMessages({ connectionId, recipientDid, limit: 10 })).toEqual([])
+
+    const released = await instanceA.releaseHeldClaims({
+      connectionId,
+      claims: [{ messageId, recipientDids: [recipientDid], claimedUntil }],
+    })
+
+    expect(released).toBe(1)
+    expect(ids(await instanceB.getMessages({ connectionId, recipientDid, limit: 10 }))).toEqual([messageId])
+  })
+
+  test('message ids keep queue order: a pre-assigned id sorts with the ids the queue assigns', async () => {
+    const connectionId = randomUUID()
+    const earlier = await instanceA.addMessage({
+      connectionId,
+      receivedAt: new Date(Date.now() - 2000),
+      encryptedMessage,
+      recipientDids: [recipientDid],
+    })
+    const laterAt = new Date(Date.now() - 1000)
+    const later = await instanceA.addMessage({
+      connectionId,
+      receivedAt: laterAt,
+      encryptedMessage,
+      recipientDids: [recipientDid],
+      messageId: instanceA.createMessageId(laterAt),
+    })
+
+    expect(ids(await instanceB.getMessages({ connectionId, limit: 10 }))).toEqual([earlier, later])
   })
 
   test('pickup v1 (deleteMessages) still removes the messages it returns', async () => {
