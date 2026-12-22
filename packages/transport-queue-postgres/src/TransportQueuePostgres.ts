@@ -180,19 +180,23 @@ export class DidCommTransportQueuePostgres implements DidCommQueueTransportRepos
         }))
       }
 
-      // Use UPDATE and RETURNING to fetch and update messages in one step
+      // Use UPDATE and RETURNING to fetch and update messages in one step. RETURNING does not keep the order of the
+      // subquery, so the updated rows are ordered again, oldest first.
       const query = `
-      UPDATE queued_message
-      SET state = 'sending'
-      WHERE id IN (
-        SELECT id 
-        FROM queued_message 
-        WHERE (connection_id = $1 OR $2 = ANY (recipient_dids)) 
-        AND state = 'pending' 
-        ORDER BY created_at 
-        LIMIT $3
+      WITH taken AS (
+        UPDATE queued_message
+        SET state = 'sending'
+        WHERE id IN (
+          SELECT id 
+          FROM queued_message 
+          WHERE (connection_id = $1 OR $2 = ANY (recipient_dids)) 
+          AND state = 'pending' 
+          ORDER BY created_at 
+          LIMIT $3
+        )
+        RETURNING id, encrypted_message, state, created_at, telemetry
       )
-      RETURNING id, encrypted_message, state, created_at, telemetry;
+      SELECT id, encrypted_message, state, created_at, telemetry FROM taken ORDER BY created_at;
     `
       const params = [connectionId, recipientDid, limit ?? 0]
       const result = await this.messagesCollection?.query(query, params)
@@ -267,6 +271,8 @@ export class DidCommTransportQueuePostgres implements DidCommQueueTransportRepos
    * @param {string} options.connectionId - The ID of the connection.
    * @param {string[]} options.recipientDids - Recipient DIDs for the message.
    * @param {string} options.payload - The encrypted message payload.
+   * @param {Date} [options.receivedAt] - When the message was received, if not now (e.g. a message migrated from
+   *   another mediator's queue). It is stored as the message's creation time, which orders pickup.
    * @returns {Promise<string> }- A promise resolving to the messageId and receivedAt of the added message.
    * @throws {Error} Throws an error if the agent is not defined or if an error occurs during message insertion or processing.
    */
@@ -275,7 +281,7 @@ export class DidCommTransportQueuePostgres implements DidCommQueueTransportRepos
       telemetry?: Record<string, string>
     }
     agentContext.config.logger.debug(`[addMessage] Initializing new message for connectionId: ${connectionId}`)
-    const receivedAt = new Date()
+    const receivedAt = options.receivedAt ?? new Date()
 
     if (!this.messagesCollection) {
       throw new Error('messagesCollection is not defined')

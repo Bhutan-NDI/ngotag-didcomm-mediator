@@ -10,6 +10,7 @@ export type CustomPushNotificationsFcmTags = TagsBase
 
 export interface DidCommPushNotificationsFcmStorageProps {
   id?: string
+  createdAt?: Date
   deviceToken: string | null
   devicePlatform: string | null
   connectionId: string
@@ -33,6 +34,7 @@ export class DidCommPushNotificationsFcmRecord extends BaseRecord<
 
     if (props) {
       this.id = props.id ?? utils.uuid()
+      this.createdAt = props.createdAt ?? new Date()
       this.devicePlatform = props.devicePlatform
       this.deviceToken = props.deviceToken
       this.connectionId = props.connectionId

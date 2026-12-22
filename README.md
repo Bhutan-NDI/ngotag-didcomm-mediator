@@ -232,30 +232,13 @@ When running migrations from the docker container make sure to set:
 
 ##### Migrating from Askar
 
-If you're migrating from an Askar database to a drizzle database you first need to run the Drizzle migraiton. You can do this by running the provided PNPM script: `pnpm migrate-askar-to-drizzle` from the `apps/mediator` directory. Note you still need to keep Askar for the KMS, and thus you can't fully migrate away from Askar. When you have succesfully migrated (make sure to verify this!) you can remove the storage records from Askar using the `pnpm migrate-askar-to-drizzle-delete-storage-records` command from the `apps/mediator` directory.
+To move an existing mediator from Askar storage to Drizzle storage, follow [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md). In short, from the `apps/mediator` directory (or with `pnpm --filter didcomm-mediator-service run ...` in the Docker image), with the mediator's own configuration plus the Askar settings of the old store:
 
-Make sure to:
+- `pnpm migrate-askar-to-drizzle:check` reads the Askar store and the target, writes nothing, and lists every record that cannot be carried over as it is.
+- `pnpm migrate-askar-to-drizzle` migrates every record into an empty target, moves queued messages to the configured message queue, and verifies the result record by record.
+- `pnpm migrate-askar-to-drizzle:verify` repeats the verification, reading only.
 
-- Provide the same configuration you'd provide to the mediator
-- Provide the aksar configuration
-- Configure Drizzle storage to be used
-- Backup your database beforehand.
-
-If you're using the provided Docker image, you can reuse the same image to migrate from Askar to Drizzle Storage. This migration only has to be run once before running your mediator container configured with Drizzle as the storage type.
-
-When running the Askar to Drizzle migration from the docker container make sure to set:
-
-- Entrypoint to `["sh", "-c"]`
-- Command to `pnpm --filter didcomm-mediator-service run migrate-askar-to-drizzle`
-  - To avoid using `pnpm` in a docker container, it may be desired to run the node command directly: `node apps/mediator migrate-askar-to-drizzle`
-- Environment variables and configuration options as you'd use with the mediator container
-
-When running the Askar to Drizzle storage delettion after successul migration from the docker container make sure to set:
-
-- Entrypoint to `["sh", "-c"]`
-- Command to `pnpm --filter didcomm-mediator-service run migrate-askar-to-drizzle-delete-storage-records`
-  - To avoid using `pnpm` in a docker container, it may be desired to run the node command directly: `node apps/mediator/build/askarToDrizzleDeleteAskarStorageRecords.js`
-- Environment variables and configuration options as you'd use with the mediator container
+Askar stays in use for the KMS, so you cannot fully move away from Askar. Only after the new mediator has run long enough that you no longer need the old store as a fallback, you can remove the storage records from Askar with `pnpm migrate-askar-to-drizzle-delete-storage-records` (`node apps/mediator/build/askarToDrizzleDeleteAskarStorageRecords.js` in the Docker image).
 
 #### Cache
 
