@@ -42,6 +42,7 @@ import {
 import { ClaimTrackingQueueTransportRepository } from './message-delivery/ClaimTrackingQueueTransportRepository.js'
 import { livePushToLocalSession } from './message-delivery/livePushToLocalSession.js'
 import { wireLiveSessionClaimRelease } from './message-delivery/liveSessionClaimRelease.js'
+import { releaseClaimsOfFailedDelivery } from './message-delivery/releaseClaimsOfFailedDelivery.js'
 import { StorageServiceMessageQueue } from './storage/StorageMessageQueue.js'
 import { registerWebSocketTelemetryContext } from './telemetry/api.js'
 import { AdmissionHttpInboundTransport } from './transports/AdmissionHttpInboundTransport.js'
@@ -277,12 +278,13 @@ export async function createAgent() {
     registerDbPoolAccessor('pickup', getPoolStats)
   }
   wireEventInstrumentation(agent)
-  instrumentQueuedDelivery(agent.dependencyManager.resolve(DidCommMessageSender))
+  const messageSender = agent.dependencyManager.resolve(DidCommMessageSender)
+  instrumentQueuedDelivery(messageSender)
+  releaseClaimsOfFailedDelivery(messageSender, claimTrackingQueue, logger)
 
   await loadPushNotificationSender(agent)
   const stopRedisDelivery = await loadRedisMessageDelivery({
     agent,
-    claims: claimTrackingQueue,
     abortSignal: abortController.signal,
     // FIXME: somehow reusing the same Redis client makes everything fail
     /* redisClient */

@@ -151,7 +151,7 @@ export class ClaimTrackingQueueTransportRepository implements ExtendedQueueTrans
       if (delivered) return
       // Give the claim back and hand the message to the queued path: another instance's live session, or a push
       // notification. A claim the closed session's release already gave back is not released twice.
-      const released = await this.releaseTracked(agentContext, connectionId, [messageId]).catch(() => 0)
+      const released = await this.releaseMessageClaims(agentContext, connectionId, [messageId]).catch(() => 0)
       if (released > 0) {
         agentContext.resolve(EventEmitter).emit<DidcommMessageQueuedEvent>(agentContext, {
           type: MediatorEventTypes.DidCommMessageQueued,
@@ -189,15 +189,13 @@ export class ClaimTrackingQueueTransportRepository implements ExtendedQueueTrans
   }
 
   /**
-   * Gives back the unacknowledged, unexpired claims this instance took for a connection at or before `takenBefore`
-   * (and, when given, at or after `takenAfter`). Resolves with the number the backend released (a claim already
-   * acknowledged or taken again is left alone).
+   * Gives back the unacknowledged, unexpired claims this instance took for a connection at or before `takenBefore`.
+   * Resolves with the number the backend released (a claim already acknowledged or taken again is left alone).
    */
   public async releaseHeldClaims(
     agentContext: AgentContext,
     connectionId: string,
-    takenBefore: number,
-    takenAfter = Number.NEGATIVE_INFINITY
+    takenBefore: number
   ): Promise<number> {
     if (!this.inner.releaseClaims) return 0
 
@@ -208,7 +206,7 @@ export class ClaimTrackingQueueTransportRepository implements ExtendedQueueTrans
     const now = this.now()
     const toRelease: HeldClaim[] = []
     for (const [messageId, claim] of claims) {
-      if (claim.takenAt > takenBefore || claim.takenAt < takenAfter) continue
+      if (claim.takenAt > takenBefore) continue
       claims.delete(messageId)
       if (claim.claimedUntil > now) {
         toRelease.push({
@@ -229,8 +227,8 @@ export class ClaimTrackingQueueTransportRepository implements ExtendedQueueTrans
     return this.inner.releaseClaims(agentContext, { connectionId, claims: toRelease })
   }
 
-  /** Releases the given tracked claims now, if they are still held. */
-  private async releaseTracked(
+  /** Gives back the claims this instance holds on the given messages, if they are still held. */
+  public async releaseMessageClaims(
     agentContext: AgentContext,
     connectionId: string,
     messageIds: string[]

@@ -4,7 +4,6 @@ import Redis from 'ioredis'
 import type { MediatorAgent } from '../agent.js'
 import { config, configuredMessageForwardingStrategy } from '../config.js'
 import { DidcommMessageQueuedEvent, MediatorEventTypes } from '../events.js'
-import type { ClaimTrackingQueueTransportRepository } from '../message-delivery/ClaimTrackingQueueTransportRepository.js'
 import { deliverToLocalSession } from '../message-delivery/deliverToLocalSession.js'
 import { handleQueuedMessageEvent } from '../message-delivery/handleQueuedMessageEvent.js'
 import {
@@ -78,13 +77,10 @@ async function consumeRedisDelivery<T>(
 export async function loadRedisMessageDelivery({
   abortSignal,
   agent,
-  claims,
   redisClient,
 }: {
   abortSignal?: AbortSignal
   agent: MediatorAgent
-  /** Gives back the claims of a local delivery that failed (see the delivery callback below). */
-  claims?: Pick<ClaimTrackingQueueTransportRepository, 'releaseHeldClaims'>
   redisClient?: Redis.default
 }): Promise<() => Promise<void>> {
   if (config.cache.type !== 'redis' || config.messagePickup.multiInstanceDelivery.type !== 'redis') {
@@ -116,9 +112,7 @@ export async function loadRedisMessageDelivery({
   const deliveryCoordinator = new QueuedMessageDeliveryCoordinator(
     (connectionId: string): Promise<boolean> =>
       deliverToLocalSession({
-        agentContext: agent.context,
         messagePickup: agent.didcomm.messagePickup,
-        claims,
         logger: agent.config.logger,
         connectionId,
       }),

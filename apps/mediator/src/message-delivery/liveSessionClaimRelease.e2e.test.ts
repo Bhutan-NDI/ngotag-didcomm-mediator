@@ -19,6 +19,7 @@ import {
   DidCommMessagePickupEventTypes,
   type DidCommMessagePickupLiveSessionSavedEvent,
   type DidCommMessageReceivedEvent,
+  DidCommMessageSender,
   DidCommMimeType,
   DidCommModule,
   DidCommTransportService,
@@ -36,6 +37,7 @@ import { StorageServiceMessageQueue } from '../storage/StorageMessageQueue.js'
 import { ClaimTrackingQueueTransportRepository } from './ClaimTrackingQueueTransportRepository.js'
 import { livePushToLocalSession } from './livePushToLocalSession.js'
 import { wireLiveSessionClaimRelease } from './liveSessionClaimRelease.js'
+import { releaseClaimsOfFailedDelivery } from './releaseClaimsOfFailedDelivery.js'
 
 // A real mediator and a real live-mode wallet over a real WebSocket, with the queue and claim TTL the mediator
 // runs with (Credo storage, 30 s claims) and queue-and-live forwarding. One live push is lost and its socket then
@@ -132,6 +134,13 @@ async function startPair({ releaseClaims, pushFirst = false }: { releaseClaims: 
   })
   await mediator.initialize()
 
+  if (releaseClaims) {
+    releaseClaimsOfFailedDelivery(
+      mediator.dependencyManager.resolve(DidCommMessageSender),
+      queue,
+      mediator.config.logger
+    )
+  }
   const stopRelease = releaseClaims
     ? wireLiveSessionClaimRelease({
         agentContext: mediator.context,
@@ -225,7 +234,30 @@ async function startPair({ releaseClaims, pushFirst = false }: { releaseClaims: 
   const storedCount = async () =>
     (await mediator.context.resolve(MessageRepository).findByConnectionId(mediator.context, mediatorConnectionId))
       .length
-  return { forwardToWallet, received, liveSessions, queue, storedCount, stop }
+  /**
+   * Holds the mediator's next take from the queue until the wallet's session has closed and its claims were given
+   * back: a pickup that started while the session was open and takes the message just after. Resolves with the number
+   * of messages that take returned.
+   */
+  const holdNextTakeUntilRelease = () =>
+    new Promise<number>((resolve) => {
+      const take = queue.takeFromQueue.bind(queue)
+      queue.takeFromQueue = async (agentContext, options) => {
+        queue.takeFromQueue = take
+        const records = () =>
+          mediator.context.resolve(MessageRepository).findByConnectionId(mediator.context, mediatorConnectionId)
+        await expect
+          .poll(async () => (await records()).some((record) => !record.isClaimed(Date.now())), {
+            timeout: 5_000,
+            interval: 2,
+          })
+          .toBe(true)
+        const messages = await take(agentContext, options)
+        resolve(messages.length)
+        return messages
+      }
+    })
+  return { forwardToWallet, received, liveSessions, queue, storedCount, holdNextTakeUntilRelease, stop }
 }
 
 describe('push-first delivery to a live session', () => {
@@ -263,6 +295,25 @@ describe('push-first delivery to a live session', () => {
     expect((pair.received.get(lost) ?? 0) - lossyLink.closedAt).toBeLessThan(CLAIM_TTL_MS / 10)
     await expect.poll(() => pair.storedCount(), { timeout: 5_000 }).toBe(0)
     expect(pair.queue.trackedClaimCount).toBe(0)
+  }, 30_000)
+
+  // Without Redis, Credo itself picks up from the queue after each forward, also after a push-first one.
+  test("recovers a message Credo's own pickup takes just after its session closed", async () => {
+    const pair = await startPair({ releaseClaims: true, pushFirst: true })
+    stop = pair.stop
+
+    const first = await pair.forwardToWallet()
+    await expect.poll(() => pair.received.has(first), { timeout: 5_000 }).toBe(true)
+
+    lossyLink.armed = true
+    const taken = pair.holdNextTakeUntilRelease()
+    const lost = await pair.forwardToWallet()
+    // The pickup took the released message, claiming it again, with no session left to send it on.
+    await expect(taken).resolves.toBe(1)
+
+    await expect.poll(() => pair.received.has(lost), { timeout: 5_000 }).toBe(true)
+    expect((pair.received.get(lost) ?? 0) - lossyLink.closedAt).toBeLessThan(CLAIM_TTL_MS / 10)
+    await expect.poll(() => pair.storedCount(), { timeout: 5_000 }).toBe(0)
   }, 30_000)
 })
 

@@ -180,19 +180,15 @@ function setupPushFirst({ preClaiming = true }: { preClaiming?: boolean } = {}) 
   return { ...base, context, order, write, push, emitted, livePush, findLivePush, add }
 }
 
-describe('ClaimTrackingQueueTransportRepository release window', () => {
-  test('gives back only the claims taken inside the window', async () => {
-    const { queue, next, released, advance, now } = setup()
-    next.push(message('early', now() + TTL))
-    await queue.takeFromQueue(agentContext, { connectionId: 'c1' })
-    advance(10)
-    const attemptStart = now()
-    next.push(message('attempt', now() + TTL))
+describe('ClaimTrackingQueueTransportRepository releaseMessageClaims', () => {
+  test('gives back only the claims of the given messages', async () => {
+    const { queue, next, released, now } = setup()
+    next.push(message('failed', now() + TTL), message('awaiting-ack', now() + TTL))
     await queue.takeFromQueue(agentContext, { connectionId: 'c1' })
 
-    await expect(queue.releaseHeldClaims(agentContext, 'c1', now(), attemptStart)).resolves.toBe(1)
-    expect(released.map((call) => call.claims.map((claim) => claim.messageId))).toEqual([['attempt']])
-    // The earlier claim stays tracked, for its own session's acknowledgement or release.
+    await expect(queue.releaseMessageClaims(agentContext, 'c1', ['failed', 'unknown'])).resolves.toBe(1)
+    expect(released.map((call) => call.claims.map((claim) => claim.messageId))).toEqual([['failed']])
+    // The other claim stays tracked, for its acknowledgement or its session's release.
     expect(queue.trackedClaimCount).toBe(1)
   })
 })
