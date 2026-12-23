@@ -9,6 +9,7 @@ const layout: StorageLayout = {
   connectionCategory: 'ConnectionRecord',
   mediationCategory: 'MediationRecord',
   connectionChildCategories: new Set(['MediationRecord', 'PushNotificationsFcmRecord']),
+  uniqueRules: [{ category: 'ConnectionRecord', fields: ['threadId'] }],
   messageCategory: 'MessageRecord',
 }
 
@@ -23,6 +24,7 @@ function inventory(overrides: Partial<AskarInventory> = {}): AskarInventory {
     connectionLinks: new Map([['MediationRecord', [{ id: 'm1', connectionId: 'c1' }]]]),
     mediations: [{ id: 'm1', connectionId: 'c1', recipientKeys: [] }],
     messages: [],
+    uniqueValues: [],
     ...overrides,
   }
 }
@@ -69,6 +71,29 @@ describe('planMigration', () => {
     expect(plan.problems).toEqual([
       'MediationRecord m1 points at connection c1, which is left out in the exclusions file',
     ])
+  })
+
+  it('reports records the target would refuse as duplicates, until all but one are left out by name', () => {
+    const repeated = inventory({
+      idsByCategory: new Map([['ConnectionRecord', ['c1', 'c2', 'c3']]]),
+      connectionLinks: new Map(),
+      mediations: [],
+      uniqueValues: [
+        {
+          category: 'ConnectionRecord',
+          fields: ['threadId'],
+          idsByValue: new Map([
+            ['["t1"]', ['c1', 'c2']],
+            ['["t2"]', ['c3']],
+          ]),
+        },
+      ],
+    })
+
+    expect(planMigration(repeated, layout, MigrationExclusions.none()).problems).toEqual([
+      'ConnectionRecord c1, c2 have the same threadId, which the target allows only once: leave out all but one',
+    ])
+    expect(planMigration(repeated, layout, MigrationExclusions.parse('ConnectionRecord c2')).problems).toEqual([])
   })
 
   it('reports a record type with no place in the target instead of skipping it', () => {

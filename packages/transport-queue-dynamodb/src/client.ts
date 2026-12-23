@@ -851,12 +851,16 @@ export class DynamoDbClientRepository {
     }
   }
 
+  // Counts up from a random start, so ids made here for one millisecond differ, and instances rarely pick the same.
+  private messageIdSuffix = randomInt(0, 1000)
+
   /**
    * The id `addMessage` gives a message received at `receivedAt`: ids sort in receipt order. A caller that needs
    * the id before the write completes passes it back as `messageId`.
    */
   createMessageId(receivedAt: Date): string {
-    return `${receivedAt.getTime()}${randomInt(0, 999).toString().padStart(3, '0')}`
+    this.messageIdSuffix = (this.messageIdSuffix + 1) % 1000
+    return `${receivedAt.getTime()}${this.messageIdSuffix.toString().padStart(3, '0')}`
   }
 
   async addMessage(options: AddQueuedMessageOptions): Promise<string> {
@@ -871,6 +875,8 @@ export class DynamoDbClientRepository {
     const messageUpdate = {
       TableName: this.tableName,
       Key: marshall({ connectionId: options.connectionId, messageId: Number(messageId) }),
+      // Fail rather than replace another message that has this id.
+      ConditionExpression: 'attribute_not_exists(messageId)',
       UpdateExpression: `set encryptedMessage = :em, recipientDids = :rd, receivedAt = :ra${
         options.telemetry ? ', telemetry = :tc' : ''
       }${claimedUntil !== undefined ? ', claimedUntil = :cu' : ''}`,

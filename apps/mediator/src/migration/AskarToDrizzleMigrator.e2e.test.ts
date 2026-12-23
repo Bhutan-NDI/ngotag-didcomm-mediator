@@ -228,7 +228,10 @@ describe.each<Dialect>(['sqlite', 'postgres'])('AskarToDrizzleMigrator (%s)', (d
     })
   }
 
-  const decisions = () => MigrationExclusions.parse(`MediationRecord ${fixture.orphanMediationId}\nLegacyRecord *`)
+  const decisions = () =>
+    MigrationExclusions.parse(
+      `MediationRecord ${fixture.orphanMediationId}\nConnectionRecord ${fixture.repeatedConnectionIds[1]}\nLegacyRecord *`
+    )
 
   it('lists every record it cannot carry over, and starts nothing until each is decided', async () => {
     const check = await migrator().check()
@@ -238,8 +241,11 @@ describe.each<Dialect>(['sqlite', 'postgres'])('AskarToDrizzleMigrator (%s)', (d
       expect.arrayContaining([
         `MediationRecord ${fixture.orphanMediationId} points at connection ${fixture.missingConnectionId}, which is not in the Askar store`,
         expect.stringContaining("1 record(s) of type 'LegacyRecord' have no place in the target"),
+        expect.stringMatching(/^ConnectionRecord .* have the same threadId, which the target allows only once/),
       ])
     )
+    const repeated = check.plan.problems.find((problem) => problem.includes('have the same threadId'))
+    for (const id of fixture.repeatedConnectionIds) expect(repeated).toContain(id)
     await expect(migrator().migrate()).rejects.toThrow(MigrationFailedError)
     expect(queue.added).toEqual([])
   })
@@ -248,6 +254,7 @@ describe.each<Dialect>(['sqlite', 'postgres'])('AskarToDrizzleMigrator (%s)', (d
     const verification = await migrator(decisions()).migrate()
 
     expect(verification.failures).toEqual([])
+    expect(verification.warnings).toEqual([])
     expect(verification.keysRouted).toBe(3)
     expect(verification.messagesQueued).toBe(3)
 
@@ -330,7 +337,8 @@ async function seedAskarStore(agent: Agent) {
       threadId: utils.uuid(),
       role: DidCommMediationRole.Mediator,
       state: DidCommMediationState.Granted,
-      recipientKeys: [keys.first, keys.second],
+      // Real stores have mediations that list a key twice.
+      recipientKeys: [keys.first, keys.second, keys.first],
     })
   )
   await save(
@@ -384,6 +392,19 @@ async function seedAskarStore(agent: Agent) {
       recipientKeys: [randomVerkey()],
     })
   )
+  // A phone that sent its connection request twice left two connections with one thread id.
+  const repeatedConnectionIds = [utils.uuid(), utils.uuid()]
+  const repeatedThreadId = utils.uuid()
+  for (const id of repeatedConnectionIds) {
+    await save(
+      new DidCommConnectionRecord({
+        id,
+        threadId: repeatedThreadId,
+        role: DidCommDidExchangeRole.Responder,
+        state: DidCommDidExchangeState.ResponseSent,
+      })
+    )
+  }
   await save(new LegacyRecord())
 
   const firstCreatedAt = new Date('2026-07-01T08:00:00.000Z')
@@ -405,6 +426,7 @@ async function seedAskarStore(agent: Agent) {
     mediationId,
     missingConnectionId,
     orphanMediationId,
+    repeatedConnectionIds,
     pushId,
     firstCreatedAt,
     firstPayload,

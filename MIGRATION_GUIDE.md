@@ -129,6 +129,7 @@ The task exits with `0` when the migration can start and `1` when it cannot. Eve
 | `... have no place in the target` | A record type with no Drizzle table. Add an adapter for it, or leave the type out with `<type> *` if the new mediator has no use for it. |
 | `... points at connection ..., which is not in the Askar store` | A record whose connection no longer exists. Look at the record; leave it out by id if it is dead. |
 | `... is queued for connection ..., which is not in the Askar store` | A queued message nobody can collect. Leave it out by id. |
+| `... have the same threadId, which the target allows only once` | Records the target would refuse as duplicates, such as two connections from a request a phone sent twice. Look at each; keep the one in use and leave the others out by id, with any record or queued message that points at them. |
 | `... cannot be read` | A queued message that is not a DIDComm packed message. Leave it out by id. |
 | `Exclusion ... names a record that is not in the Askar store` | A typo in your exclusions. Fix it. |
 | `The Askar store holds no connections` | The store id or host points at the wrong (or a new, empty) store. Fix the settings. |
