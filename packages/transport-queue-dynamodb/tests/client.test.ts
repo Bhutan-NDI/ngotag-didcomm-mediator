@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { DynamoDBClient, PutItemCommand } from '@aws-sdk/client-dynamodb'
+import { marshall } from '@aws-sdk/util-dynamodb'
 import { ConsoleLogger, LogLevel } from '@credo-ts/core'
 import { DidCommEncryptedMessage } from '@credo-ts/didcomm'
 import { beforeAll, expect, suite, test } from 'vitest'
@@ -47,6 +49,46 @@ suite('dynamodb client', () => {
     })
 
     expect(id.startsWith(timestamp.getTime().toString())).toBeTruthy()
+  })
+
+  test('keeps every message received in the same millisecond', async () => {
+    const otherConnectionId = randomUUID()
+    const receivedAt = new Date()
+    for (let index = 0; index < 200; index++) {
+      await client.addMessage({ connectionId: otherConnectionId, receivedAt, encryptedMessage, recipientDids })
+    }
+
+    expect(await client.getMessageCount(otherConnectionId)).toBe(200)
+  })
+
+  test('refuses an id another message already has, and keeps that message', async () => {
+    const otherConnectionId = randomUUID()
+    const receivedAt = new Date()
+    const messageId = client.createMessageId(receivedAt)
+    // Written directly, so DynamoDB does not recognise the second write by its idempotency token, as after 10 minutes.
+    const dynamodb = new DynamoDBClient({
+      region: 'local',
+      credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
+    })
+    const existing = { connectionId: otherConnectionId, messageId: Number(messageId), encryptedMessage, recipientDids }
+    await dynamodb.send(
+      new PutItemCommand({
+        TableName: 'queued_messages',
+        Item: marshall({ ...existing, receivedAt: receivedAt.getTime() }),
+      })
+    )
+
+    await expect(
+      client.addMessage({
+        connectionId: otherConnectionId,
+        messageId,
+        receivedAt,
+        encryptedMessage: { ...encryptedMessage, ciphertext: 'another' },
+        recipientDids,
+      })
+    ).rejects.toThrow()
+    const messages = await client.getMessages({ connectionId: otherConnectionId, limit: 10 })
+    expect(messages.map((message) => message.encryptedMessage)).toEqual([encryptedMessage])
   })
 
   test('get count', async () => {
