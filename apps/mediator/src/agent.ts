@@ -65,6 +65,9 @@ async function createModules({
     didcomm: new DidCommModule({
       endpoints: config.agentEndpoints,
       useDidSovPrefixWhereAllowed: true,
+      // Credo's default is one message at a time for the whole mediator. The messages of one connection still
+      // keep their order, see InstrumentedMessageReceiver.
+      processDidCommMessagesConcurrently: true,
       didCommMimeType: DidCommMimeType.V0,
       queueTransportRepository,
 

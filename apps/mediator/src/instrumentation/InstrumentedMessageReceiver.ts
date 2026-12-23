@@ -18,9 +18,19 @@ import {
   SpanKind,
   withExtractedTelemetryContext,
 } from '../telemetry/api.js'
+import { KeyedTaskQueue, messageOrderKey, TaskLimit } from '../transports/messageOrder.js'
+
+/**
+ * Every message needs the database several times, and the database pools have 10 connections each. Askar gives up on a
+ * connection after 30 seconds and the message is then lost, so a burst has to wait here and not at the pool.
+ */
+const MAX_MESSAGES_IN_FLIGHT = 50
 
 @injectable()
 export class InstrumentedMessageReceiver extends DidCommMessageReceiver {
+  private readonly messageOrder = new KeyedTaskQueue()
+  private readonly messagesInFlight = new TaskLimit(MAX_MESSAGES_IN_FLIGHT)
+
   public constructor(
     envelopeService: DidCommEnvelopeService,
     transportService: DidCommTransportService,
@@ -43,7 +53,21 @@ export class InstrumentedMessageReceiver extends DidCommMessageReceiver {
     )
   }
 
+  /**
+   * Credo hands messages over side by side (`processDidCommMessagesConcurrently`); the messages of one connection
+   * still wait for each other here, before their connection is looked up. See {@link messageOrderKey}. A message that
+   * waits for its connection's previous one does not take up one of the places in flight.
+   */
   public override async receiveMessage(
+    inboundMessage: unknown,
+    options?: Parameters<DidCommMessageReceiver['receiveMessage']>[1]
+  ): Promise<void> {
+    await this.messageOrder.run(messageOrderKey(inboundMessage), () =>
+      this.messagesInFlight.run(() => this.processMessage(inboundMessage, options))
+    )
+  }
+
+  private async processMessage(
     inboundMessage: unknown,
     options?: Parameters<DidCommMessageReceiver['receiveMessage']>[1]
   ): Promise<void> {
