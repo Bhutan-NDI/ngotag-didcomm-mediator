@@ -18,6 +18,7 @@ import {
   SpanKind,
   withExtractedTelemetryContext,
 } from '../telemetry/api.js'
+import { HttpAdmissionSession } from '../transports/AdmissionHttpInboundTransport.js'
 import { KeyedTaskQueue, messageOrderKey, TaskLimit } from '../transports/messageOrder.js'
 
 /**
@@ -62,9 +63,15 @@ export class InstrumentedMessageReceiver extends DidCommMessageReceiver {
     inboundMessage: unknown,
     options?: Parameters<DidCommMessageReceiver['receiveMessage']>[1]
   ): Promise<void> {
-    await this.messageOrder.run(messageOrderKey(inboundMessage), () =>
-      this.messagesInFlight.run(() => this.processMessage(inboundMessage, options))
-    )
+    try {
+      await this.messageOrder.run(messageOrderKey(inboundMessage), () =>
+        this.messagesInFlight.run(() => this.processMessage(inboundMessage, options))
+      )
+    } catch (error) {
+      // Does nothing when the request was already answered.
+      if (options?.session instanceof HttpAdmissionSession) options.session.refuse(500, 'Error processing message')
+      throw error
+    }
   }
 
   private async processMessage(

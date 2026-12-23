@@ -82,13 +82,18 @@ export function getHttpAdmissionSession(encryptedMessage: unknown): HttpAdmissio
     : undefined
 }
 
-type Waiter = { resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
+type Waiter = { resolve: (processed: boolean) => void; timer: NodeJS.Timeout }
 
 /**
  * Credo's HTTP inbound transport, with the acknowledgement of a request left to the admission middleware
  * (see {@link HttpAdmissionSession}). Everything else is as in `DidCommHttpInboundTransport`: the same route,
  * content types, body limit, reply on the connection and time limit. One listener serves every request, where
  * Credo's subscribes one filter per request.
+ *
+ * What the time limit means is different. Credo answers 500 when it ends, although the message is still waiting for
+ * its turn or being handled, so in a burst senders were told that messages failed which were then delivered. Here the
+ * answer is 202: the message is taken and not finished. A message that fails is answered 500 when it fails, by
+ * `InstrumentedMessageReceiver`.
  *
  * ON EVERY CREDO UPGRADE, compare this file with Credo's `DidCommHttpInboundTransport` and `DidCommMessageReceiver`
  * again (written against 0.6.0). Refusing a message before it is acknowledged rests on three things Credo does
@@ -111,7 +116,7 @@ export class AdmissionHttpInboundTransport extends DidCommHttpInboundTransport {
     if (!waiter) return
     this.waiters.delete(key)
     clearTimeout(waiter.timer)
-    waiter.resolve()
+    waiter.resolve(true)
   }
 
   public constructor(options: {
@@ -155,8 +160,6 @@ export class AdmissionHttpInboundTransport extends DidCommHttpInboundTransport {
       try {
         encryptedMessage = JSON.parse(req.body)
         const processed = this.waitUntilProcessed(encryptedMessage)
-        // Awaited below. Should the emit throw first, the time limit must not end as an unhandled rejection.
-        processed.catch(() => {})
         if (typeof encryptedMessage === 'object' && encryptedMessage !== null) {
           sessionsByMessage.set(encryptedMessage, session)
         }
@@ -167,9 +170,9 @@ export class AdmissionHttpInboundTransport extends DidCommHttpInboundTransport {
         })
 
         // Wait for the message to be handled: a reply may be sent on this connection until then.
-        await processed
+        const finished = await processed
 
-        if (!res.headersSent) res.status(200).end()
+        if (!res.headersSent) res.status(finished ? 200 : 202).end()
       } catch (error) {
         agentContext.config.logger.error(`Error processing inbound message: ${(error as Error).message}`, { error })
         if (!res.headersSent) res.status(500).send('Error processing message')
@@ -197,16 +200,16 @@ export class AdmissionHttpInboundTransport extends DidCommHttpInboundTransport {
     })
   }
 
-  /** Resolves when Credo reports the message processed; rejects after the time limit, as Credo's transport does. */
-  private waitUntilProcessed(encryptedMessage: unknown): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+  /** Resolves with true when Credo reports the message processed, and with false when the time limit ends first. */
+  private waitUntilProcessed(encryptedMessage: unknown): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         if (typeof encryptedMessage === 'object' && encryptedMessage !== null) this.waiters.delete(encryptedMessage)
-        reject(new Error(`The message was not processed within ${this.processedTimeoutMs} ms`))
+        resolve(false)
       }, this.processedTimeoutMs)
-      // Something that is not a JSON object is never reported processed: it only waits out the time limit.
+      // Something that is not a JSON object is never reported processed: the receiver refuses it.
       if (typeof encryptedMessage === 'object' && encryptedMessage !== null) {
-        this.waiters.set(encryptedMessage, { resolve, reject, timer })
+        this.waiters.set(encryptedMessage, { resolve, timer })
       }
     })
   }
