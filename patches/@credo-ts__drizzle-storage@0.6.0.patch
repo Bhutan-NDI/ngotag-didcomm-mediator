@@ -1,0 +1,22 @@
+diff --git a/build/adapter/queryToDrizzlePostgres.mjs b/build/adapter/queryToDrizzlePostgres.mjs
+index fe9ed84fa3437b53a08dd0e59d5fa724fef0724b..01b83982939de6dcfc1179eac0dfb21cf595d0ca 100644
+--- a/build/adapter/queryToDrizzlePostgres.mjs
++++ b/build/adapter/queryToDrizzlePostgres.mjs
+@@ -2,7 +2,7 @@ import { CredoDrizzleStorageError } from "../error/CredoDrizzleStorageError.mjs"
+ import "../error/index.mjs";
+ import "../postgres/index.mjs";
+ import { BaseRecord } from "@credo-ts/core";
+-import { and, eq, not, or, sql } from "drizzle-orm";
++import { and, arrayContains, eq, not, or, sql } from "drizzle-orm";
+ import { PgColumn, pgTable } from "drizzle-orm/pg-core";
+ 
+ //#region src/adapter/queryToDrizzlePostgres.ts
+@@ -15,7 +15,7 @@ import { PgColumn, pgTable } from "drizzle-orm/pg-core";
+ */
+ function arrayContainsAll(column, values) {
+ 	if (values.length === 0) return sql`true`;
+-	return sql`to_jsonb(${column}) @> to_jsonb(array[${sql.join(values.map((v) => sql`${v}`), sql`, `)}])`;
++	return arrayContains(column, values);
+ }
+ /**
+ * Checks if a JSONB array contains all values from a given array
