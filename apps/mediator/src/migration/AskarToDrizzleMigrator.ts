@@ -296,7 +296,8 @@ export class AskarToDrizzleMigrator {
 
       if (isChild) pushTo(inventory.connectionLinks, category, { id, connectionId })
       if (isMediation) {
-        const keys = Array.isArray(value.recipientKeys) ? value.recipientKeys.map(String) : []
+        // Some mediations list a key twice. It still leads to one mediation, so count it once.
+        const keys = Array.isArray(value.recipientKeys) ? [...new Set(value.recipientKeys.map(String))] : []
         inventory.mediations.push({ id, connectionId, recipientKeys: keys })
       }
       if (isMessage) {

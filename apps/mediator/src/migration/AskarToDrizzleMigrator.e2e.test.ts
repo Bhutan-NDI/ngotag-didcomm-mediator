@@ -248,6 +248,7 @@ describe.each<Dialect>(['sqlite', 'postgres'])('AskarToDrizzleMigrator (%s)', (d
     const verification = await migrator(decisions()).migrate()
 
     expect(verification.failures).toEqual([])
+    expect(verification.warnings).toEqual([])
     expect(verification.keysRouted).toBe(3)
     expect(verification.messagesQueued).toBe(3)
 
@@ -330,7 +331,8 @@ async function seedAskarStore(agent: Agent) {
       threadId: utils.uuid(),
       role: DidCommMediationRole.Mediator,
       state: DidCommMediationState.Granted,
-      recipientKeys: [keys.first, keys.second],
+      // Real stores have mediations that list a key twice.
+      recipientKeys: [keys.first, keys.second, keys.first],
     })
   )
   await save(
