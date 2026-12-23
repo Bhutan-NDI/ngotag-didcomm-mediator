@@ -9,6 +9,14 @@ export interface AskarInventory {
   connectionLinks: Map<string, Array<{ id: string; connectionId?: string }>>
   mediations: Array<{ id: string; connectionId?: string; recipientKeys: string[] }>
   messages: Array<{ id: string; connectionId?: string; createdAt?: string; recipientKeys?: string[]; error?: string }>
+  /** For every uniqueness rule of a target table: the ids of the records that hold each value. */
+  uniqueValues: Array<UniqueRule & { idsByValue: Map<string, string[]> }>
+}
+
+/** Fields the target allows only one record of a type to hold the same values in. */
+export interface UniqueRule {
+  category: string
+  fields: string[]
 }
 
 export interface StorageLayout {
@@ -18,6 +26,7 @@ export interface StorageLayout {
   mediationCategory: string
   /** Record types whose target table references the connection table, so they must be written after it. */
   connectionChildCategories: ReadonlySet<string>
+  uniqueRules: readonly UniqueRule[]
   /** Record type mediator A used for queued messages. They go to the message queue, not to Drizzle. */
   messageCategory: string
 }
@@ -121,6 +130,18 @@ export function planMigration(
       } else if (!connectionIds.has(connectionId)) {
         problems.push(
           `${category} ${id} points at connection ${connectionId}, which is ${describeMissing(connectionId)}`
+        )
+      }
+    }
+  }
+
+  for (const { category, fields, idsByValue } of inventory.uniqueValues) {
+    for (const allIds of idsByValue.values()) {
+      if (allIds.length < 2) continue
+      const ids = allIds.filter((id) => !excluded(category, id))
+      if (ids.length > 1) {
+        problems.push(
+          `${category} ${ids.join(', ')} have the same ${fields.join(' and ')}, which the target allows only once: leave out all but one`
         )
       }
     }

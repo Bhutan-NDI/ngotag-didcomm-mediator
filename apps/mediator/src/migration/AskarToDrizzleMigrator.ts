@@ -262,6 +262,7 @@ export class AskarToDrizzleMigrator {
       connectionCategory: target.connectionCategory,
       mediationCategory: target.mediationCategory,
       connectionChildCategories: target.connectionChildCategories(),
+      uniqueRules: target.uniqueRules(),
       messageCategory: QUEUED_MESSAGE_CATEGORY,
     }
     return this.layout
@@ -273,6 +274,7 @@ export class AskarToDrizzleMigrator {
       connectionLinks: new Map(),
       mediations: [],
       messages: [],
+      uniqueValues: layout.uniqueRules.map((rule) => ({ ...rule, idsByValue: new Map() })),
     }
 
     for await (const entry of this.options.source.entries()) {
@@ -282,15 +284,23 @@ export class AskarToDrizzleMigrator {
       const isChild = layout.connectionChildCategories.has(category)
       const isMediation = category === layout.mediationCategory
       const isMessage = category === layout.messageCategory
-      if (!isChild && !isMediation && !isMessage) continue
+      const uniqueValues = inventory.uniqueValues.filter((rule) => rule.category === category)
+      if (!isChild && !isMediation && !isMessage && uniqueValues.length === 0) continue
 
       let value: Record<string, unknown>
       try {
         value = entryValue(entry)
       } catch {
         if (isMessage) inventory.messages.push({ id, error: 'value is not JSON' })
-        else pushTo(inventory.connectionLinks, category, { id })
+        else if (isChild) pushTo(inventory.connectionLinks, category, { id })
         continue
+      }
+      for (const { fields, idsByValue } of uniqueValues) {
+        const values = fields.map((field) => value[field])
+        // As in the database, a record without a value never clashes.
+        if (values.every((fieldValue) => fieldValue !== undefined && fieldValue !== null)) {
+          pushTo(idsByValue, JSON.stringify(values), id)
+        }
       }
       const connectionId = typeof value.connectionId === 'string' ? value.connectionId : undefined
 

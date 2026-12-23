@@ -1,8 +1,9 @@
 import { type AgentContext, StorageVersionRecord } from '@credo-ts/core'
 import { DidCommConnectionRecord, DidCommMediationRecord } from '@credo-ts/didcomm'
 import { type AnyDrizzleAdapter, DrizzleStorageModuleConfig } from '@credo-ts/drizzle-storage'
-import { and, count, eq, ne, type SQL } from 'drizzle-orm'
+import { and, count, eq, getTableColumns, ne, type SQL } from 'drizzle-orm'
 import { getTableConfig, PgDatabase } from 'drizzle-orm/pg-core'
+import type { UniqueRule } from './plan.js'
 
 /** The Drizzle database the migration writes to, seen through the record adapters the mediator registers. */
 export class DrizzleTarget {
@@ -46,6 +47,21 @@ export class DrizzleTarget {
         )
         .map((adapter) => adapter.recordClass.type)
     )
+  }
+
+  /** The unique constraints of every table, as record fields. All records go to one agent context, so it is left out. */
+  public uniqueRules(): UniqueRule[] {
+    return this.adapters.flatMap((adapter) => {
+      const table = adapter.table.postgres
+      const columns = getTableColumns(table) as Record<string, { name: string }>
+      const fieldByColumn = new Map(Object.entries(columns).map(([field, { name }]) => [name, field]))
+      return getTableConfig(table).uniqueConstraints.map((constraint) => ({
+        category: adapter.recordClass.type,
+        fields: constraint.columns
+          .map((column) => fieldByColumn.get(column.name) ?? column.name)
+          .filter((field) => field !== 'contextCorrelationId'),
+      }))
+    })
   }
 
   private table(adapter: AnyDrizzleAdapter) {
