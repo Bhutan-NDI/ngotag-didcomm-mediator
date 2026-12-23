@@ -18,9 +18,12 @@ import {
   SpanKind,
   withExtractedTelemetryContext,
 } from '../telemetry/api.js'
+import { KeyedTaskQueue, messageOrderKey } from '../transports/messageOrder.js'
 
 @injectable()
 export class InstrumentedMessageReceiver extends DidCommMessageReceiver {
+  private readonly messageOrder = new KeyedTaskQueue()
+
   public constructor(
     envelopeService: DidCommEnvelopeService,
     transportService: DidCommTransportService,
@@ -43,7 +46,18 @@ export class InstrumentedMessageReceiver extends DidCommMessageReceiver {
     )
   }
 
+  /**
+   * Credo hands messages over side by side (`processDidCommMessagesConcurrently`); the messages of one connection
+   * still wait for each other here, before their connection is looked up. See {@link messageOrderKey}.
+   */
   public override async receiveMessage(
+    inboundMessage: unknown,
+    options?: Parameters<DidCommMessageReceiver['receiveMessage']>[1]
+  ): Promise<void> {
+    await this.messageOrder.run(messageOrderKey(inboundMessage), () => this.processMessage(inboundMessage, options))
+  }
+
+  private async processMessage(
     inboundMessage: unknown,
     options?: Parameters<DidCommMessageReceiver['receiveMessage']>[1]
   ): Promise<void> {
