@@ -47,3 +47,25 @@ export class KeyedTaskQueue {
     return this.tails.size
   }
 }
+
+/** Runs at most `max` tasks at the same time. The others wait and start in the order they were given. */
+export class TaskLimit {
+  private readonly waiting: Array<() => void> = []
+  private running = 0
+
+  public constructor(private readonly max: number) {}
+
+  public async run<T>(task: () => Promise<T>): Promise<T> {
+    // A finished task hands its place to the next one waiting, so `running` stays the same and nobody cuts in.
+    if (this.running < this.max) this.running++
+    else await new Promise<void>((resolve) => this.waiting.push(resolve))
+
+    try {
+      return await task()
+    } finally {
+      const next = this.waiting.shift()
+      if (next) next()
+      else this.running--
+    }
+  }
+}

@@ -33,8 +33,9 @@ const freePort = () =>
 
 describe('messages handled side by side, end to end', () => {
   const queue = new InMemoryQueueTransportRepository()
-  /** The message whose write to the queue is held back. */
-  let held: { ciphertext: string; until: Promise<void> } | undefined
+  /** Holds back the writes to the queue: of one message, or of all. */
+  let held: { ciphertext?: string; until: Promise<void> } | undefined
+  let heldWrites = 0
   let mediator: Agent
   let wallet: Agent
   let endpoint: string
@@ -54,7 +55,10 @@ describe('messages handled side by side, end to end', () => {
 
     const holdingQueue = Object.assign(Object.create(queue) as InMemoryQueueTransportRepository, {
       async addMessage(agentContext: AgentContext, options: AddMessageOptions) {
-        if (options.payload.ciphertext === held?.ciphertext) await held.until
+        if (held && (held.ciphertext ?? options.payload.ciphertext) === options.payload.ciphertext) {
+          heldWrites++
+          await held.until
+        }
         return queue.addMessage(agentContext, options)
       },
     })
@@ -123,6 +127,27 @@ describe('messages handled side by side, end to end', () => {
     await mediator?.shutdown()
   })
 
+  const forward = async (routing: DidCommRouting, content: string) => {
+    const envelopeService = wallet.dependencyManager.resolve(DidCommEnvelopeService)
+    const message = await envelopeService.packMessage(wallet.context, new DidCommBasicMessage({ content }), {
+      recipientKeys: [routing.recipientKey],
+      routingKeys: [],
+      senderKey: null,
+    })
+    const packed = await envelopeService.packMessage(
+      wallet.context,
+      new DidCommForwardMessage({
+        to: TypedArrayEncoder.toBase58(routing.recipientKey.publicKey.publicKey),
+        message,
+      }),
+      { recipientKeys: [routing.routingKeys[0]], routingKeys: [], senderKey: null }
+    )
+    return { message, body: JSON.stringify(packed) }
+  }
+  const post = (body: string) =>
+    fetch(endpoint, { method: 'POST', headers: { 'content-type': DidCommMimeType.V0 }, body })
+  const queued = () => queue.getAvailableMessageCount(mediator.context, { connectionId: mediatedConnectionId })
+
   test('keys one wallet registers at the same moment are all kept', async () => {
     const routings = await Promise.all(Array.from({ length: 20 }, newRouting))
     const added = routings.map((routing) => TypedArrayEncoder.toBase58(routing.recipientKey.publicKey.publicKey))
@@ -135,29 +160,8 @@ describe('messages handled side by side, end to end', () => {
 
   test('a forward that takes long does not hold up another one', async () => {
     const routing = await newRouting()
-    const envelopeService = wallet.dependencyManager.resolve(DidCommEnvelopeService)
-    const forward = async (content: string) => {
-      const message = await envelopeService.packMessage(wallet.context, new DidCommBasicMessage({ content }), {
-        recipientKeys: [routing.recipientKey],
-        routingKeys: [],
-        senderKey: null,
-      })
-      const packed = await envelopeService.packMessage(
-        wallet.context,
-        new DidCommForwardMessage({
-          to: TypedArrayEncoder.toBase58(routing.recipientKey.publicKey.publicKey),
-          message,
-        }),
-        { recipientKeys: [routing.routingKeys[0]], routingKeys: [], senderKey: null }
-      )
-      return { message, body: JSON.stringify(packed) }
-    }
-    const post = (body: string) =>
-      fetch(endpoint, { method: 'POST', headers: { 'content-type': DidCommMimeType.V0 }, body })
-    const queued = () => queue.getAvailableMessageCount(mediator.context, { connectionId: mediatedConnectionId })
-
-    const slow = await forward('slow')
-    const quick = await forward('quick')
+    const slow = await forward(routing, 'slow')
+    const quick = await forward(routing, 'quick')
     let release = () => {}
     const until = new Promise<void>((resolve) => {
       release = resolve
@@ -173,5 +177,29 @@ describe('messages handled side by side, end to end', () => {
       release()
     }
     await expect.poll(queued).toBe(before + 2)
+  })
+
+  test('a burst waits for its turn: at most 50 messages are handled at once, and all are stored', async () => {
+    const routing = await newRouting()
+    const forwards = await Promise.all(Array.from({ length: 100 }, (_, i) => forward(routing, `burst ${i}`)))
+    const before = await queued()
+    let release = () => {}
+    const until = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    held = { until }
+    heldWrites = 0
+
+    const responses = Promise.all(forwards.map(({ body }) => post(body)))
+    try {
+      await expect.poll(() => heldWrites).toBe(50)
+      // Time enough for more to come through, if anything let them.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(heldWrites).toBe(50)
+    } finally {
+      release()
+    }
+    expect((await responses).every((response) => response.status === 200)).toBe(true)
+    await expect.poll(queued).toBe(before + 100)
   })
 })
