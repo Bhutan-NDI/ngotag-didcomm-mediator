@@ -46,6 +46,11 @@ catalogs:
 overrides:
   vite: npm:rolldown-vite@^7.2.10
 
+patchedDependencies:
+  '@credo-ts/drizzle-storage@0.6.0':
+    hash: cfd3fafc5c1a8e5ce3fbefb3a3f988cfc30db8b98b75e574238520701e0ec763
+    path: patches/@credo-ts__drizzle-storage@0.6.0.patch
+
 importers:
 
   .:
@@ -106,7 +111,7 @@ importers:
         version: link:../../packages/transport-queue-postgres
       '@credo-ts/drizzle-storage':
         specifier: 'catalog:'
-        version: 0.6.0(@hyperledger/anoncreds-shared@0.3.4)(drizzle-orm@0.44.7(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(pg@8.16.3))(typescript@5.9.3)
+        version: 0.6.0(patch_hash=cfd3fafc5c1a8e5ce3fbefb3a3f988cfc30db8b98b75e574238520701e0ec763)(@hyperledger/anoncreds-shared@0.3.4)(drizzle-orm@0.44.7(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(pg@8.16.3))(typescript@5.9.3)
       '@credo-ts/node':
         specifier: 'catalog:'
         version: 0.6.0(typescript@5.9.3)
@@ -4639,7 +4644,7 @@ snapshots:
     dependencies:
       '@credo-ts/askar': 0.6.0(@openwallet-foundation/askar-shared@0.4.3)(typescript@5.9.3)
       '@credo-ts/core': 0.6.0(typescript@5.9.3)
-      '@credo-ts/drizzle-storage': 0.6.0(@hyperledger/anoncreds-shared@0.3.4)(drizzle-orm@0.44.7(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(pg@8.16.3))(typescript@5.9.3)
+      '@credo-ts/drizzle-storage': 0.6.0(patch_hash=cfd3fafc5c1a8e5ce3fbefb3a3f988cfc30db8b98b75e574238520701e0ec763)(@hyperledger/anoncreds-shared@0.3.4)(drizzle-orm@0.44.7(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(pg@8.16.3))(typescript@5.9.3)
       '@credo-ts/tenants': 0.6.0(typescript@5.9.3)
       '@openwallet-foundation/askar-shared': 0.4.3
     transitivePeerDependencies:
@@ -4724,7 +4729,7 @@ snapshots:
       - supports-color
       - typescript
 
-  '@credo-ts/drizzle-storage@0.6.0(@hyperledger/anoncreds-shared@0.3.4)(drizzle-orm@0.44.7(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(pg@8.16.3))(typescript@5.9.3)':
+  '@credo-ts/drizzle-storage@0.6.0(patch_hash=cfd3fafc5c1a8e5ce3fbefb3a3f988cfc30db8b98b75e574238520701e0ec763)(@hyperledger/anoncreds-shared@0.3.4)(drizzle-orm@0.44.7(@libsql/client@0.15.15)(@opentelemetry/api@1.9.1)(@types/pg@8.15.6)(pg@8.16.3))(typescript@5.9.3)':
     dependencies:
       '@credo-ts/action-menu': 0.6.0(typescript@5.9.3)
       '@credo-ts/anoncreds': 0.6.0(@hyperledger/anoncreds-shared@0.3.4)(typescript@5.9.3)

@@ -96,13 +96,14 @@ export class DynamoDbClientRepository {
   private logger: Logger
 
   private constructor(options: DynamoDbClientRepositoryOptions) {
-    const { claimTtlMs = DEFAULT_MESSAGE_CLAIM_TTL_MS, ...clientOptions } = options
+    // Keep our logger from the AWS client: it would log the full input and output of every queue read and write.
+    const { claimTtlMs = DEFAULT_MESSAGE_CLAIM_TTL_MS, logger, ...clientOptions } = options
     assertValidClaimTtl(claimTtlMs)
     this.dynamodbClient = new DynamoDBClient(clientOptions)
     this.tableName = options.tableName ?? 'queued_messages'
     this.recipientIndexTableName = options.recipientIndexTableName ?? `${this.tableName}_recipient_index`
     this.claimTtlMs = claimTtlMs
-    this.logger = options.logger
+    this.logger = logger
   }
 
   public static async initialize(options: DynamoDbClientRepositoryOptions): Promise<DynamoDbClientRepository> {

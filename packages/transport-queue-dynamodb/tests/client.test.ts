@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { ConsoleLogger, LogLevel } from '@credo-ts/core'
 import { DidCommEncryptedMessage } from '@credo-ts/didcomm'
-import { beforeAll, expect, suite, test } from 'vitest'
+import { beforeAll, expect, suite, test, vi } from 'vitest'
 import { DynamoDbClientRepository } from '../src/client.js'
 
 // Random per run, so rows and enqueue idempotency tokens left by earlier runs cannot leak into these tests.
@@ -47,6 +47,26 @@ suite('dynamodb client', () => {
     })
 
     expect(id.startsWith(timestamp.getTime().toString())).toBeTruthy()
+  })
+
+  test('does not log every queue read and write', async () => {
+    const logger = new ConsoleLogger(LogLevel.off)
+    const info = vi.spyOn(logger, 'info')
+    const loggedClient = await DynamoDbClientRepository.initialize({
+      logger,
+      region: 'local',
+      credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
+    })
+    const otherConnectionId = randomUUID()
+
+    await loggedClient.addMessage({
+      connectionId: otherConnectionId,
+      receivedAt: new Date(),
+      encryptedMessage,
+      recipientDids,
+    })
+    expect(await loggedClient.getMessageCount(otherConnectionId)).toBe(1)
+    expect(info).not.toHaveBeenCalled()
   })
 
   test('get count', async () => {
