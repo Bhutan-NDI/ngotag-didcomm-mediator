@@ -8,7 +8,10 @@ const agentContext = new AgentContext({
   dependencyManager: new DependencyManager(),
 })
 
-agentContext.dependencyManager.registerInstance(EventEmitter, { emit: () => {} } as unknown as EventEmitter)
+const emitted: unknown[] = []
+agentContext.dependencyManager.registerInstance(EventEmitter, {
+  emit: (_context: AgentContext, event: unknown) => emitted.push(event),
+} as unknown as EventEmitter)
 
 suite('dynamoDbMessagePickupRepository', () => {
   let repository: DidCommTransportQueueDynamoDb
@@ -35,6 +38,25 @@ suite('dynamoDbMessagePickupRepository', () => {
     })
   })
 
+  test('announces a written message as queued, unless asked not to', async () => {
+    const quietConnectionId = randomUUID()
+    emitted.length = 0
+    await repository.addMessage(agentContext, {
+      connectionId: quietConnectionId,
+      payload: { ciphertext: 'q', iv: 'q', protected: 'q', tag: 'q' },
+      recipientDids: ['did:web:example.org'],
+      announce: false,
+    })
+    expect(emitted).toEqual([])
+
+    await repository.addMessage(agentContext, {
+      connectionId: quietConnectionId,
+      payload: { ciphertext: 'q', iv: 'q', protected: 'q', tag: 'q' },
+      recipientDids: ['did:web:example.org'],
+    })
+    expect(emitted).toEqual([{ type: 'DidCommMessageQueued', payload: { connectionId: quietConnectionId } }])
+  })
+
   test('count available messages', async () => {
     const count = await repository.getAvailableMessageCount(agentContext, { connectionId })
 
@@ -46,7 +68,8 @@ suite('dynamoDbMessagePickupRepository', () => {
     const count = await repository.getAvailableMessageCount(agentContext, { connectionId })
 
     expect(messages.length).toStrictEqual(1)
-    expect(messages.length).toStrictEqual(count)
+    // The taken message is claimed until acknowledged, so it is no longer available.
+    expect(count).toStrictEqual(0)
   })
 
   test('delete message', async () => {

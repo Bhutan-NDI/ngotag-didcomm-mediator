@@ -140,6 +140,35 @@ You can also provide the following environment variables, these CANNOT be provid
 | `MALLOC_CONF`        | Options to pass to the memory allocator. We recommend setting this to `background_thread:true,metadata_thp:auto` to improve performance. |
 | `LD_PRELOAD`         | Preload the jemalloc memory allocator. We recommend setting this to `/usr/lib/x86_64-linux-gnu/libjemalloc.so.2` to improve performance. |
 
+### OpenTelemetry
+
+The mediator exports traces and metrics over OTLP/HTTP protobuf. Instrumentation covers inbound HTTP/Express and DIDComm processing, forwarding decisions, pickup queues, HTTP/WebSocket delivery, Redis stream handoff, push notifications, Node.js runtime health, and graceful shutdown. The PostgreSQL (`pg`/Drizzle), DynamoDB (AWS SDK v3), Redis (`ioredis`), and outbound `fetch` clients are auto-instrumented.
+
+Configure the SDK with standard OpenTelemetry environment variables:
+
+| Environment Variable | Default | Description |
+| --- | --- | --- |
+| `OTEL_ENABLED` | `false` | Set to `true` to register the SDK and export telemetry. |
+| `OTEL_SERVICE_NAME` | `didcomm-mediator` | Service name attached to telemetry. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Base endpoint for an OTLP/HTTP collector. Per-signal endpoints are also supported. |
+| `OTEL_TRACES_SAMPLER` | SDK default | For production, `parentbased_traceidratio` is recommended. |
+| `OTEL_TRACES_SAMPLER_ARG` | SDK default | Sampling ratio used by ratio-based samplers. |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Metric export interval in milliseconds. |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | Comma-separated resource metadata such as `deployment.environment.name=production,service.version=1.2.3`. |
+
+For example:
+
+```sh
+OTEL_ENABLED=true \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 \
+OTEL_SERVICE_NAME=didcomm-mediator \
+OTEL_TRACES_SAMPLER=parentbased_traceidratio \
+OTEL_TRACES_SAMPLER_ARG=0.1 \
+pnpm --filter didcomm-mediator-service start
+```
+
+Application logs include `trace_id`, `span_id`, and `trace_flags` whenever a valid span is active, so an observability backend can correlate logs and traces. Queue backends persist only W3C trace context in a sidecar field (never in the encrypted DIDComm envelope), and inbound WebSocket sessions restore W3C context supplied on the HTTP upgrade request. DIDComm payloads, plaintext, device tokens, credentials, and raw identifiers are not attached to OTel telemetry; span-only correlation identifiers are one-way hashes. Metric labels are intentionally low-cardinality.
+
 ### 2. JSON Configuration File
 
 - You can provide a JSON config file and point to it with the `CONFIG` environment variable:
@@ -203,30 +232,13 @@ When running migrations from the docker container make sure to set:
 
 ##### Migrating from Askar
 
-If you're migrating from an Askar database to a drizzle database you first need to run the Drizzle migraiton. You can do this by running the provided PNPM script: `pnpm migrate-askar-to-drizzle` from the `apps/mediator` directory. Note you still need to keep Askar for the KMS, and thus you can't fully migrate away from Askar. When you have succesfully migrated (make sure to verify this!) you can remove the storage records from Askar using the `pnpm migrate-askar-to-drizzle-delete-storage-records` command from the `apps/mediator` directory.
+To move an existing mediator from Askar storage to Drizzle storage, follow [MIGRATION_GUIDE.md](./MIGRATION_GUIDE.md). In short, from the `apps/mediator` directory (or with `pnpm --filter didcomm-mediator-service run ...` in the Docker image), with the mediator's own configuration plus the Askar settings of the old store:
 
-Make sure to:
+- `pnpm migrate-askar-to-drizzle:check` reads the Askar store and the target, writes nothing, and lists every record that cannot be carried over as it is.
+- `pnpm migrate-askar-to-drizzle` migrates every record into an empty target, moves queued messages to the configured message queue, and verifies the result record by record.
+- `pnpm migrate-askar-to-drizzle:verify` repeats the verification, reading only.
 
-- Provide the same configuration you'd provide to the mediator
-- Provide the aksar configuration
-- Configure Drizzle storage to be used
-- Backup your database beforehand.
-
-If you're using the provided Docker image, you can reuse the same image to migrate from Askar to Drizzle Storage. This migration only has to be run once before running your mediator container configured with Drizzle as the storage type.
-
-When running the Askar to Drizzle migration from the docker container make sure to set:
-
-- Entrypoint to `["sh", "-c"]`
-- Command to `pnpm --filter didcomm-mediator-service run migrate-askar-to-drizzle`
-  - To avoid using `pnpm` in a docker container, it may be desired to run the node command directly: `node apps/mediator migrate-askar-to-drizzle`
-- Environment variables and configuration options as you'd use with the mediator container
-
-When running the Askar to Drizzle storage delettion after successul migration from the docker container make sure to set:
-
-- Entrypoint to `["sh", "-c"]`
-- Command to `pnpm --filter didcomm-mediator-service run migrate-askar-to-drizzle-delete-storage-records`
-  - To avoid using `pnpm` in a docker container, it may be desired to run the node command directly: `node apps/mediator/build/askarToDrizzleDeleteAskarStorageRecords.js`
-- Environment variables and configuration options as you'd use with the mediator container
+Askar stays in use for the KMS, so you cannot fully move away from Askar. Only after the new mediator has run long enough that you no longer need the old store as a fallback, you can remove the storage records from Askar with `pnpm migrate-askar-to-drizzle-delete-storage-records` (`node apps/mediator/build/askarToDrizzleDeleteAskarStorageRecords.js` in the Docker image).
 
 #### Cache
 
@@ -238,7 +250,11 @@ When running the Askar to Drizzle storage delettion after successul migration fr
 - `forwardingStrategy`: `DirectDelivery`, `QueueOnly`, `QueueAndLiveModeDelivery`. The `DirectDelivery` strategy will deliver messages directly to the recipient, while the `QueueOnly` strategy will only queue the messages for the recipient. The `QueueAndLiveModeDelivery` strategy will queue the messages for the recipient and deliver them directly if possible. The default is `DirectDelivery`.
 - `storage.type`: `credo`, `postgres`, or `dynamodb`
   - For `postgres`: `host`, `user`, `password`, `database`
-  - For `dynamodb`: `region`, `accessKeyId`, `secretAccessKey`, `tableName`
+  - For `dynamodb`: `region`, `accessKeyId`, `secretAccessKey`, `tableName`, `recipientIndexTableName` (optional)
+    - The mediator creates a companion recipient index table named `<tableName>_recipient_index` by default. It lets recipient-DID pickup use a DynamoDB key condition rather than reading and filtering every queued message for the connection.
+    - An automatically created companion table uses DynamoDB on-demand billing because each queued message can fan out to multiple recipient-index writes. A table provisioned separately through infrastructure as code keeps its configured billing mode and capacity.
+    - Set `recipientIndexTableName` when the companion table must use a different name. The DynamoDB principal needs the same create, describe, read, and write permissions for this table as for `tableName`.
+    - DynamoDB stores each queued message as one item of at most 400 KB, counted with what is stored beside the message (connection id, message id, recipient DIDs, receive time and trace context). A forward whose item would be larger is refused before it is acknowledged or stored: over HTTP the sender is answered `413`, and the refusal is logged with its sizes and counted in the `didcomm.forward.refused` metric. This applies when the forwarding strategy stores every forward (`QueueOnly` or `QueueAndLiveModeDelivery`). With `DirectDelivery` a forward is only stored when its recipient has no open session, after it was acknowledged: an over-size one is then still refused by the queue and logged, and the sender is not told. A forward that arrives over a WebSocket has no status to answer with: it is refused and logged.
 - `multiInstanceDelivery.type`: `none` or `redis`.
   - `none`. In this case multi instance delivery is not enabled. Use this if you're using `postgres` for `messagePickup.storage.type`, or if only deploying a single instance.
   - For `redis`: You MUST also use `redis` for `cache.type` in this case. The redis URL will be extracted from the cache configuration. The `redis` multi instance delivery uses Redis streams, ensuring consistent delivery and handling of underliverd messages.
@@ -270,6 +286,7 @@ MESSAGE_PICKUP__STORAGE__TYPE=dynamodb \
 MESSAGE_PICKUP__STORAGE__REGION=local \
 MESSAGE_PICKUP__STORAGE__ACCESS_KEY_ID=local \
 MESSAGE_PICKUP__STORAGE__TABLE_NAME=queued_messages \
+MESSAGE_PICKUP__STORAGE__RECIPIENT_INDEX_TABLE_NAME=queued_messages_recipient_index \
 MESSAGE_PICKUP__STORAGE__SECRET_ACCESS_KEY=local \
 pnpm dev
 ```

@@ -6,6 +6,10 @@ import { loadConfigSync } from 'zod-config'
 import { envAdapter } from 'zod-config/env-adapter'
 import { jsonAdapter } from 'zod-config/json-adapter'
 import { Logger } from './logger/index.js'
+import { resolveCredoMessageForwardingStrategy } from './message-delivery/resolveCredoMessageForwardingStrategy.js'
+import { DEFAULT_MESSAGE_CLAIM_TTL_MS } from './storage/claim.js'
+
+const claimTtlError = `Message pickup claim TTL must be a positive integer number of milliseconds. Defaults to ${DEFAULT_MESSAGE_CLAIM_TTL_MS}. Can also be set using 'MESSAGE_PICKUP__CLAIM_TTL_MS' environment variable`
 
 const zFirebaseProjects = z.array(
   z.object({
@@ -215,6 +219,12 @@ const zConfig = z
                       "Message pickup storage table name must be a string when message pickup storage type is 'dynamodb'. Can also be set using 'MESSAGE_PICKUP__STORAGE__TABLE_NAME' environment variable",
                   })
                   .optional(),
+                recipientIndexTableName: z
+                  .string({
+                    error:
+                      "Message pickup storage recipient index table name must be a string when message pickup storage type is 'dynamodb'. Can also be set using 'MESSAGE_PICKUP__STORAGE__RECIPIENT_INDEX_TABLE_NAME' environment variable",
+                  })
+                  .optional(),
                 secretAccessKey: z.string({
                   error:
                     "Message pickup storage secret access key must be a string when message pickup storage type is 'dynamodb'. Can also be set using 'MESSAGE_PICKUP__STORAGE__SECRET_ACCESS_KEY' environment variable",
@@ -226,6 +236,12 @@ const zConfig = z
           .default({
             type: 'credo',
           }),
+        // Lease for a taken but unacknowledged message ('credo' and 'dynamodb' storage).
+        claimTtlMs: z.coerce
+          .number({ error: claimTtlError })
+          .int({ error: claimTtlError })
+          .positive({ error: claimTtlError })
+          .default(DEFAULT_MESSAGE_CLAIM_TTL_MS),
         multiInstanceDelivery: z
           .discriminatedUnion(
             'type',
@@ -251,6 +267,7 @@ const zConfig = z
         storage: {
           type: 'credo',
         },
+        claimTtlMs: DEFAULT_MESSAGE_CLAIM_TTL_MS,
         multiInstanceDelivery: {
           type: 'none',
         },
@@ -341,6 +358,16 @@ const zConfig = z
       })
       .optional(),
     invitationGoalCode: z.string().optional(),
+    // Server-side WebSocket keepalive interval (seconds). Pings idle live-mode
+    // sockets so an intermediary idle timeout does not silently drop them and
+    // tear down the live pickup session. Set to 0 to disable. Env:
+    // WS_HEARTBEAT_INTERVAL_SECONDS.
+    wsHeartbeatIntervalSeconds: z.coerce
+      .number({
+        error:
+          "WS heartbeat interval must be a number of seconds (0 disables). Can also be set using 'WS_HEARTBEAT_INTERVAL_SECONDS' environment variable",
+      })
+      .default(30),
     createNewInvitation: z
       .enum(['true', 'false'])
       .transform((v) => v === 'true')
@@ -370,6 +397,11 @@ const zConfig = z
 
 export type Config = z.infer<typeof zConfig>
 export const config = loadMediatorConfig()
+export const configuredMessageForwardingStrategy = config.messagePickup.forwardingStrategy
+export const effectiveCredoMessageForwardingStrategy = resolveCredoMessageForwardingStrategy({
+  configuredStrategy: configuredMessageForwardingStrategy,
+  multiInstanceDeliveryType: config.messagePickup.multiInstanceDelivery.type,
+})
 export const logger = new Logger(LogLevel[config.logLevel])
 
 function loadMediatorConfig(): Config {
