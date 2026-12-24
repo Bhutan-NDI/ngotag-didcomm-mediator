@@ -261,7 +261,7 @@ Askar stays in use for the KMS, so you cannot fully move away from Askar. Only a
 
 #### Push Notifications
 
-- `webhookUrl`: URL for webhook notifications. If configured a webhook will be sent to the `webhookUrl` for all messages that are queued and could not be delivered directly (also taking into account multi-instance delivery). Only sent when an FCM device token is known for the connection.
+- `webhookUrl`: URL for webhook notifications. If configured a webhook will be sent to the `webhookUrl` for all messages that are queued and could not be delivered directly (also taking into account multi-instance delivery). Only sent when an FCM device token is known for the connection. With the `DirectDelivery` forwarding strategy, push notifications (webhook and Firebase) are only sent when `multiInstanceDelivery` is `redis`.
 - `webhookClientCode`: optional code that tells the receiver which client the notification is for, sent as `clientCode`.
 - `firebase`: `{ projects: [{ projectId, clientEmail, privateKey }], notificationTitle, notificationBody }`. Allows sending push notifications directly using Firebase Cloud Messaging.
 

@@ -7,7 +7,7 @@ import { sendNotification } from '../push-notifications/sendNotification.js'
 
 // DirectDelivery sender is built into the storage module and does not need initialization here
 export async function loadPushNotificationSender(agent: MediatorAgent) {
-  if (!config.pushNotifications.firebase) return
+  if (!config.pushNotifications.firebase && !config.pushNotifications.webhookUrl) return
 
   // If we have multi instance delivery that should handle the push notification delivery (since we can't locally handle it)
   if (config.messagePickup.multiInstanceDelivery.type !== 'none') return
