@@ -281,6 +281,13 @@ const zConfig = z
               "Push notifications webhook url must be a valid url. Can also be set using 'PUSH_NOTIFICATIONS__WEBHOOK_URL' environment variable",
           })
           .optional(),
+        webhookClientCode: z
+          .string({
+            error:
+              "Push notifications webhook client code must be a string. Can also be set using 'PUSH_NOTIFICATIONS__WEBHOOK_CLIENT_CODE' environment variable",
+          })
+          .min(1)
+          .optional(),
         firebase: z
           .object({
             projects: z
