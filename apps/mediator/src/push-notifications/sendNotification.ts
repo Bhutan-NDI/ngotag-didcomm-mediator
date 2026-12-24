@@ -45,20 +45,20 @@ export async function sendNotification(agentContext: AgentContext, connectionId:
 
   // Check for webhook Url
   if (config.pushNotifications.webhookUrl) {
-    // Emit a webhook notification, which can send a notification based on the
-    // connectionId or optionally the device token.
-    await instrumentPush(
-      'webhook',
-      connectionId,
-      () =>
-        sendWebhookNotification(
-          agentContext,
-          config.pushNotifications.webhookUrl as string,
-          connectionId,
-          pushNotificationFcmRecord?.deviceToken
-        ),
-      (sent) => sent
-    )
+    const { webhookUrl, webhookClientCode } = config.pushNotifications
+    const deviceToken = pushNotificationFcmRecord?.deviceToken
+
+    // Without a token there is no device to notify: the wallet never registered one, or turned notifications off.
+    if (deviceToken) {
+      await instrumentPush(
+        'webhook',
+        connectionId,
+        () => sendWebhookNotification(agentContext, webhookUrl, { connectionId, deviceToken, webhookClientCode }),
+        (sent) => sent
+      )
+    } else {
+      agentContext.config.logger.debug(`No device token found for connection ${connectionId}, skipping the webhook`)
+    }
   }
 
   if (config.pushNotifications.firebase) {
@@ -83,15 +83,18 @@ export async function sendNotification(agentContext: AgentContext, connectionId:
 async function sendWebhookNotification(
   agentContext: AgentContext,
   webhookUrl: string,
-  connectionId: string,
-  deviceToken?: string | null
+  options: { connectionId: string; deviceToken: string; webhookClientCode?: string }
 ) {
+  const { connectionId, deviceToken, webhookClientCode } = options
   try {
     // Prepare a message to be sent to the device
     agentContext.config.logger.info(`Sending notification to ${connectionId}`)
     const body = {
       connectionId,
       fcmToken: deviceToken,
+      // The queue holds only the encrypted message, so its real type is not known here.
+      messageType: 'default',
+      clientCode: webhookClientCode,
     }
     const requestOptions = {
       method: 'POST',
